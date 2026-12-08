@@ -18,6 +18,7 @@ import importlib
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -118,6 +119,14 @@ _WHISPER_SIZES = frozenset({
 })
 
 
+def _whisper_language(value):
+    # A lowercase ISO 639 code (en, de, yue) or "auto". Whether faster-whisper
+    # knows the code is not checked here: that needs the import this module
+    # avoids, and an unknown code is reported by the model on the first file.
+    if value != "auto" and not re.fullmatch(r"[a-z]{2,3}", value):
+        raise ValueError('must be "auto" or a lowercase language code such as en, de or fr')
+
+
 def _whisper_model(value):
     # A size name, a distil-* name, a Hugging Face repo id or a local directory
     # all load; anything else is a typo that would fail after a long download.
@@ -146,6 +155,7 @@ SETTINGS = (
     ), False),
     ("WHISPER_BEAM_SIZE", _integer(1, 20), False),
     ("WHISPER_VAD", _choice("0", "1"), False),
+    ("WHISPER_LANGUAGE", _whisper_language, False),
     ("WHISPER_CPU_THREADS", _integer(0, 512), False),
     ("CLEAR_ON_START", _choice("0", "1"), True),
     ("RAG_NO_GUI", _choice("0", "1"), True),

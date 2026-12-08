@@ -171,6 +171,14 @@ _beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 # model never has to decode. Set WHISPER_VAD=0 to disable.
 _use_vad = os.environ.get("WHISPER_VAD", "1") != "0"
 
+# The spoken language. "en" is the long-standing behaviour, and it avoids
+# language detection misreading a recording that opens with silence or music.
+# Set WHISPER_LANGUAGE to another ISO 639-1 code (de, fr, hi, ...) for other
+# lectures, or to "auto" to let the model detect it per recording.
+_language = os.environ.get("WHISPER_LANGUAGE", "en")
+if _language == "auto":
+    _language = None
+
 
 def split_audio_name(audio):
     """Extract (number, title) from an audio filename."""
@@ -224,7 +232,7 @@ def transcribe(path, use_vad):
     """
     segments, info = model.transcribe(
         path,
-        language="en",
+        language=_language,
         task="transcribe",
         beam_size=_beam_size,
         vad_filter=use_vad,

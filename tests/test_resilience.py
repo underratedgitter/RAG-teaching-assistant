@@ -471,7 +471,7 @@ def test_model_load_failure_is_reported_not_raised(monkeypatch):
 
 # ── mp3_to_json: the faster-whisper path ───────────────────────────────────
 
-def _transcription_helpers(model, beam_size=1, use_vad=True):
+def _transcription_helpers(model, beam_size=1, use_vad=True, language="en"):
     """Load transcribe()/transcribe_with_fallback() against a stub model.
 
     Only the two functions are compiled. Slicing the file out by hand also ran
@@ -482,7 +482,8 @@ def _transcription_helpers(model, beam_size=1, use_vad=True):
         "mp3_to_json.py",
         functions=["transcribe", "transcribe_with_fallback"],
         namespace={"os": os, "model": model,
-                   "_beam_size": beam_size, "_use_vad": use_vad},
+                   "_beam_size": beam_size, "_use_vad": use_vad,
+                   "_language": language},
     )
 
 
@@ -614,6 +615,28 @@ def test_transcription_failure_without_vad_still_raises():
         ns["transcribe_with_fallback"]("audios/x.mp3")
 
 
+@pytest.mark.parametrize("setting, expected", [
+    (None, "en"),          # unset: the behaviour before the setting existed
+    ("auto", None),        # faster-whisper detects the language when given None
+    ("de", "de"),
+])
+def test_the_transcription_language_comes_from_the_environment(monkeypatch, setting, expected):
+    if setting is None:
+        monkeypatch.delenv("WHISPER_LANGUAGE", raising=False)
+    else:
+        monkeypatch.setenv("WHISPER_LANGUAGE", setting)
+    ns = load("mp3_to_json.py", constants={"_language"}, namespace={"os": os})
+    assert ns["_language"] == expected
+
+
+@pytest.mark.parametrize("language", ["en", None, "fr"])
+def test_transcription_asks_the_model_for_the_configured_language(language):
+    model = _StubModel()
+    ns = _transcription_helpers(model, language=language)
+    ns["transcribe"]("audios/x.mp3", False)
+    assert model.calls[0]["language"] == language
+
+
 def test_segments_are_drained_not_returned_lazily():
     """faster-whisper returns a generator; a lazy return would defer all the
     work past the error handling meant to contain it."""
@@ -644,7 +667,7 @@ def test_the_helpers_run_no_pipeline_code(tmp_path, monkeypatch):
     """
     monkeypatch.chdir(tmp_path)
     ns = _transcription_helpers(_StubModel())
-    loaded = set(ns) - {"__builtins__", "os", "model", "_beam_size", "_use_vad"}
+    loaded = set(ns) - {"__builtins__", "os", "model", "_beam_size", "_use_vad", "_language"}
     assert loaded == {"transcribe", "transcribe_with_fallback"}
 
 

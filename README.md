@@ -134,6 +134,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `WHISPER_COMPUTE_TYPE` | `float16` on CUDA, else `int8` | `int8`, `int8_float16`, `int8_float32`, `int16`, `float16`, `bfloat16`, `float32` | weight precision |
 | `WHISPER_BEAM_SIZE` | `1` | whole number, 1-20 | raise to 5 for hard-to-hear audio |
 | `WHISPER_VAD` | `1` | `0`, `1` | `0` transcribes silence too |
+| `WHISPER_LANGUAGE` | `en` | `auto` or a lowercase language code (`en`, `de`, `fr`, ...) | spoken language; `auto` lets Whisper detect it per recording, which can misjudge a recording that opens with silence or music |
 | `WHISPER_CPU_THREADS` | all cores | whole number, 0-512 (`0` = all cores) | encoder threads on a CPU run |
 | `OLLAMA_URL` | `http://localhost:11434` | an `http://` or `https://` address | where Ollama listens |
 | `OLLAMA_TIMEOUT` | `120` | whole number of seconds, 1-3600 | how long the dashboard and `preprocess_json.py` wait for Ollama to embed or write an answer; raise it on a slow machine |
