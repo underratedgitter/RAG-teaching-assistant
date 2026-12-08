@@ -33,10 +33,6 @@ def test_the_video_extension_is_stripped_in_any_case(name, expected):
     assert media.strip_video_extension(name) == expected
 
 
-def test_every_extension_is_four_characters_for_the_strip_to_be_right():
-    assert {len(ext) for ext in media.VIDEO_EXTENSIONS} == {4}
-
-
 def test_the_transcriber_strips_an_uppercase_video_extension_from_a_title():
     ns = load("mp3_to_json.py", functions=["split_audio_name"],
               namespace={"os": os, "strip_video_extension": media.strip_video_extension})

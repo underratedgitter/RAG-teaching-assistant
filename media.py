@@ -3,6 +3,7 @@
 The dashboard, the converter and the transcriber each need to recognise a
 video by its name; keeping their own lists let them drift apart.
 """
+import os
 
 VIDEO_EXTENSIONS = ('.mp4', '.avi', '.mkv', '.mov')
 
@@ -14,4 +15,4 @@ def is_video(name):
 
 def strip_video_extension(name):
     """The name without a trailing video extension, in any letter case."""
-    return name[:-4] if is_video(name) else name
+    return os.path.splitext(name)[0] if is_video(name) else name
