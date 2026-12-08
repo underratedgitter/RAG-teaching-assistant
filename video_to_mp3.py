@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 
 import preflight
+from media import is_video
 
 preflight.require(ffmpeg=True)
 # A console that cannot encode a file name must not take a stage down: print
@@ -20,8 +21,6 @@ os.makedirs("videos", exist_ok=True)
 
 # Pipeline exit code when some inputs fail but others succeed.
 PARTIAL_FAILURE = 2
-
-VIDEO_EXTENSIONS = ('.mp4', '.avi', '.mkv', '.mov')
 
 
 def _source_signature(source_path):
@@ -105,7 +104,7 @@ def _split_audio_name(audio_name):
 
 def _label_includes_video_extension(label):
     """Whether an audio label is a full source basename, not just its stem."""
-    return os.path.splitext(label)[1].lower() in VIDEO_EXTENSIONS
+    return is_video(label)
 
 
 def _existing_audio_index(existing_audios):
@@ -265,7 +264,7 @@ def _move_orphans(names):
 
 existing_audios = set(os.listdir("audios"))
 
-files = [f for f in os.listdir("videos") if f.lower().endswith(VIDEO_EXTENSIONS)]
+files = [f for f in os.listdir("videos") if is_video(f)]
 print(f"Found {len(files)} video files")
 
 

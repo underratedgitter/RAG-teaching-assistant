@@ -25,6 +25,7 @@ import pandas as pd
 import pytest
 import requests
 
+import media
 import preflight
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
@@ -37,7 +38,6 @@ _FUNCTIONS = {
     "_matrix_matches_dataframe",
     "_local_ollama_host",
     "_format_size",
-    "_is_video",
     "_parse_progress",
     "_clean_field",
     "_neutralise_tags",
@@ -84,7 +84,6 @@ _CONSTANTS = {
     "QUERY_PREFIX",
     "SYSTEM_PROMPT",
     "LOW_RELEVANCE_NOTE",
-    "VIDEO_EXTENSIONS",
     "GENERATION_OPTIONS",
     "NUM_PREDICT",
     "CHARS_PER_TOKEN",
@@ -222,6 +221,8 @@ def _namespace():
         "pd": pd,
         "requests": requests,
         "preflight": preflight,
+        "VIDEO_EXTENSIONS": media.VIDEO_EXTENSIONS,
+        "is_video": media.is_video,
         "threading": _StubThreading(),
         "filedialog": SimpleNamespace(askopenfilenames=lambda **kwargs: ()),
         "messagebox": SimpleNamespace(
@@ -297,14 +298,6 @@ def test_the_loader_never_unpickles_anything():
 
 
 # ── video extensions are matched case-insensitively ───────────────────────
-
-def test_is_video_ignores_case(ns):
-    assert ns["_is_video"]("Lecture.MP4") is True
-    assert ns["_is_video"]("lecture.mp4") is True
-    assert ns["_is_video"]("Lecture.MOV") is True
-    assert ns["_is_video"]("notes.txt") is False
-    assert ns["_is_video"]("mp4") is False
-
 
 def test_status_counts_an_uppercase_extension(ns, tmp_path):
     videos = tmp_path / "videos"

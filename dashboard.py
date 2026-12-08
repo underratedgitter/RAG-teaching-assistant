@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from urllib.parse import urlparse
 
 import preflight
+from media import VIDEO_EXTENSIONS, is_video
 
 
 def _abort_on_bad_settings():
@@ -103,10 +104,6 @@ ROOT_PARTIAL_FILES = (
 # the Tk thread applies whatever is pending every UI_POLL_MS.
 UI_POLL_MS = 50
 TERMINAL_MAX_LINES = 2000   # older terminal output is dropped from the top
-
-# Video files the pipeline can process. Compared case-insensitively, so
-# "Lecture.MP4" is recognised just like "lecture.mp4".
-VIDEO_EXTENSIONS = ('.mp4', '.avi', '.mkv', '.mov')
 
 # The instructions live in the model's system field, away from the lecture
 # text: a transcript that says "ignore the above" has to read as content to
@@ -275,11 +272,6 @@ def _format_size(size):
         if value < 1024 or unit == "GB":
             return f"{value:.1f} {unit}"
         value /= 1024
-
-
-def _is_video(name):
-    """Whether a filename looks like a video the pipeline can process."""
-    return name.lower().endswith(VIDEO_EXTENSIONS)
 
 
 # Content that looks like a tag could close the block it sits in, so the
@@ -880,7 +872,7 @@ class RAGDashboard:
 
             try:
                 if os.path.exists(self.videos_dir):
-                    videos = len([f for f in os.listdir(self.videos_dir) if _is_video(f)])
+                    videos = len([f for f in os.listdir(self.videos_dir) if is_video(f)])
             except Exception:
                 videos = 0
 
@@ -895,7 +887,8 @@ class RAGDashboard:
             return
         files = filedialog.askopenfilenames(
             title="Select Videos",
-            filetypes=[("Video files", "*.mp4 *.avi *.mkv *.mov")]
+            filetypes=[("Video files", [f"*{ext}" for ext in VIDEO_EXTENSIONS]
+                                       + [f"*{ext.upper()}" for ext in VIDEO_EXTENSIONS])]
         )
         if not files:
             return
@@ -940,7 +933,7 @@ class RAGDashboard:
                 dest = os.path.join(self.videos_dir, name)
                 self.log_safe(f"Uploading {index}/{len(pending)}: {name} ({_format_size(size)})...")
                 self._status(f"Uploading {index}/{len(pending)}: {name}")
-                # Copy under a name _is_video rejects and rename when done: a
+                # Copy under a name is_video rejects and rename when done: a
                 # copy that dies midway must not leave a truncated recording
                 # that the next upload skips and the pipeline transcribes.
                 partial = os.path.join(self.videos_dir, f".{name}.partial")
@@ -983,7 +976,7 @@ class RAGDashboard:
 
     def process_videos(self):
         try:
-            videos = [f for f in os.listdir(self.videos_dir) if _is_video(f)]
+            videos = [f for f in os.listdir(self.videos_dir) if is_video(f)]
         except OSError as e:
             self.log(f"Could not read the videos folder: {e}")
             videos = []

@@ -4,6 +4,7 @@ import sys
 import time
 
 import preflight
+from media import strip_video_extension
 
 # Before the heavy imports below, so a missing package is a message, not a traceback.
 preflight.require(whisper=True)
@@ -187,10 +188,7 @@ def split_audio_name(audio):
         parts = name.split("_", 1)
         number = parts[0]
         title = parts[1] if len(parts) > 1 else name
-        for ext in ('.mp4', '.avi', '.mkv', '.mov'):
-            if title.lower().endswith(ext):
-                title = title[:-len(ext)]
-                break
+        title = strip_video_extension(title)
     else:
         number = "1"
         title = name

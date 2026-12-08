@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import media
 from _pipeline import WHISPER_CONFIG, load
 
 ROOT = Path(__file__).parent.parent
@@ -108,9 +109,9 @@ def _video_helpers(tmp_path, monkeypatch):
     return load(
         "video_to_mp3.py",
         functions="all",
-        constants={"PARTIAL_FAILURE", "VIDEO_EXTENSIONS"},
+        constants={"PARTIAL_FAILURE"},
         namespace={
-            "os": os, "json": json, "re": re, "tempfile": tempfile,
+            "is_video": media.is_video, "os": os, "json": json, "re": re, "tempfile": tempfile,
             "subprocess": subprocess, "sys": sys, "time": time,
         },
     )
