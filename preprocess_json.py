@@ -434,6 +434,13 @@ if not my_dicts:
             print(f"      {name}: {err}")
     sys.exit(1)
 
+if ollama_down and os.path.exists("chunks.json"):
+    # Saving now would replace an index that has these lectures with one that
+    # lacks the files Ollama could not embed.
+    print("\n[WARNING] Ollama was unreachable; previous index kept unchanged"
+          f" ({len(failed)} file(s) not updated).")
+    sys.exit(PARTIAL_FAILURE)
+
 print(f"\n[>] Creating DataFrame with {len(my_dicts)} total chunks...")
 df = pd.DataFrame.from_records(my_dicts)
 
