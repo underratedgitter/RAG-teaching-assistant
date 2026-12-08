@@ -32,3 +32,6 @@ Thumbs.db
 
 # Embedding cache — regenerable, and large
 .embed_cache/
+
+# Sync bookkeeping, local to each machine
+.sync_state
