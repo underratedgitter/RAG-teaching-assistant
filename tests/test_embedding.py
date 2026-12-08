@@ -42,10 +42,26 @@ def load_module(monkeypatch, model="nomic-embed-text"):
             "os": os, "json": json, "hashlib": hashlib, "zipfile": zipfile,
             "time": time, "np": np, "pd": pd, "requests": requests,
             "HTTPAdapter": HTTPAdapter, "Retry": Retry,
-            "session": requests.Session(),
             "ThreadPoolExecutor": ThreadPoolExecutor, "as_completed": as_completed,
         },
     )
+
+
+class _Managed:
+    """Stands in for a session that is opened with `with` and closed after."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __enter__(self):
+        return self.inner
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _managed(session):
+    return lambda: _Managed(session)
 
 
 def function_source(name):
@@ -194,6 +210,41 @@ def test_parallel_batches_come_back_in_order(monkeypatch):
     assert got == expected, "batches were reassembled out of order"
 
 
+def test_parallel_batches_never_share_a_session(monkeypatch):
+    """requests.Session is not thread-safe: each batch opens its own."""
+    import threading
+
+    m = load_module(monkeypatch)
+    users = {}
+    lock = threading.Lock()
+    barrier = threading.Barrier(3)
+
+    class FakeSession:
+        def post(self, url, json, timeout):
+            with lock:
+                users.setdefault(id(self), set()).add(threading.get_ident())
+            barrier.wait(5)   # all three batches are in flight together
+
+            class Reply:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"embeddings": [[1.0] for _ in json["input"]]}
+            return Reply()
+
+    shared = FakeSession()
+    m["session"] = shared                     # what the module used to share
+    m["_make_session"] = lambda: _Managed(FakeSession())
+    m["EMBED_CONCURRENCY"] = 3
+
+    got = m["create_embedding"]([f"t{i}" for i in range(6)], batch_size=2)
+
+    assert len(got) == 6
+    assert len(users) == 3
+    assert all(len(threads) == 1 for threads in users.values())
+
+
 def test_single_batch_path_still_works(monkeypatch):
     m = load_module(monkeypatch)
     m["_embed_batch"] = lambda b: [[1.0] for _ in b]
@@ -225,7 +276,7 @@ def test_failed_batch_falls_back_to_one_at_a_time(monkeypatch):
         def post(self, url, json, timeout):
             return FakeResponse(json["input"])
 
-    m["session"] = FakeSession()
+    m["_make_session"] = _managed(FakeSession())
     assert m["_embed_batch"](["a", "bb", "ccc"]) == [[1.0], [2.0], [3.0]]
 
 
@@ -261,7 +312,7 @@ def test_a_short_reply_is_an_error_not_a_misalignment(monkeypatch):
         def post(self, url, json, timeout):
             return FakeResponse(json["input"])
 
-    m["session"] = FakeSession()
+    m["_make_session"] = _managed(FakeSession())
     with pytest.raises(ValueError):
         m["create_embedding"](["a", "bb", "ccc", "dddd"], batch_size=2)
 
@@ -288,7 +339,7 @@ def test_failed_batch_with_failing_single_text_raises(monkeypatch):
         def post(self, url, json, timeout):
             return FakeResponse(json["input"])
 
-    m["session"] = FakeSession()
+    m["_make_session"] = _managed(FakeSession())
     with pytest.raises(requests.exceptions.HTTPError):
         m["_embed_batch"](["a", "bad", "ccc"])
 
@@ -313,7 +364,7 @@ def test_embedding_requests_wait_as_long_as_ollama_timeout_says(monkeypatch):
             timeouts.append(timeout)
             return FakeResponse()
 
-    m["session"] = FakeSession()
+    m["_make_session"] = _managed(FakeSession())
     m["_embed_batch"](["a"])
     assert timeouts == [45]
 
@@ -362,7 +413,7 @@ def test_an_unreachable_ollama_is_not_asked_again_text_by_text(monkeypatch):
             calls.append(json["input"])
             raise requests.exceptions.ConnectionError("refused")
 
-    m["session"] = FakeSession()
+    m["_make_session"] = _managed(FakeSession())
     with pytest.raises(requests.exceptions.ConnectionError):
         m["_embed_batch"](["a", "b", "c"])
     assert calls == [["a", "b", "c"]]

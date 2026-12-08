@@ -201,8 +201,6 @@ def _make_session():
     return session
 
 
-session = _make_session()
-
 def _vectors(response, texts):
     """The embeddings in a reply, which must be one per text.
 
@@ -217,31 +215,34 @@ def _vectors(response, texts):
 
 def _embed_batch(batch):
     """Embed one batch, falling back to one-at-a-time if the batch fails."""
-    try:
-        r = session.post(f"{OLLAMA_URL}/api/embed",
-            json={"model": EMBED_MODEL, "input": batch},
-            timeout=OLLAMA_TIMEOUT)
-        r.raise_for_status()
-        return _vectors(r, batch)
-    except requests.exceptions.ConnectionError:
-        # Nobody is listening: asking again one text at a time would only
-        # wait out the same refusal once per text.
-        raise
-    except requests.exceptions.RequestException as e:
-        print(f"   [WARNING] Embedding request failed: {e}")
-        if len(batch) == 1:
-            raise
-        # Retrying one at a time isolates a transient or size-related batch
-        # failure. A text that still fails alone raises, so the file is
-        # reported as failed rather than saved with misaligned embeddings.
-        out = []
-        for text in batch:
+    # One session per call, so the threads of create_embedding never share
+    # one: requests.Session is not documented as thread-safe.
+    with _make_session() as session:
+        try:
             r = session.post(f"{OLLAMA_URL}/api/embed",
-                json={"model": EMBED_MODEL, "input": [text]},
+                json={"model": EMBED_MODEL, "input": batch},
                 timeout=OLLAMA_TIMEOUT)
             r.raise_for_status()
-            out.extend(_vectors(r, [text]))
-        return out
+            return _vectors(r, batch)
+        except requests.exceptions.ConnectionError:
+            # Nobody is listening: asking again one text at a time would only
+            # wait out the same refusal once per text.
+            raise
+        except requests.exceptions.RequestException as e:
+            print(f"   [WARNING] Embedding request failed: {e}")
+            if len(batch) == 1:
+                raise
+            # Retrying one at a time isolates a transient or size-related batch
+            # failure. A text that still fails alone raises, so the file is
+            # reported as failed rather than saved with misaligned embeddings.
+            out = []
+            for text in batch:
+                r = session.post(f"{OLLAMA_URL}/api/embed",
+                    json={"model": EMBED_MODEL, "input": [text]},
+                    timeout=OLLAMA_TIMEOUT)
+                r.raise_for_status()
+                out.extend(_vectors(r, [text]))
+            return out
 
 
 def create_embedding(text_list, batch_size=128):
@@ -460,7 +461,6 @@ if failed:
         print(f"     {name}: {err}")
     print("   Everything else was embedded and saved.")
 
-session.close()
 
 if failed:
     sys.exit(PARTIAL_FAILURE)
