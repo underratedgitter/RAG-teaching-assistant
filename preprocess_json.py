@@ -349,6 +349,8 @@ chunk_id = 0
 total_chunks = 0
 failed = []
 cached_files = 0
+ollama_down = False   # once set, only files whose embeddings are cached can still be indexed
+not_tried = 0
 
 for json_idx, json_file in enumerate(jsons, 1):
     try:
@@ -374,6 +376,12 @@ for json_idx, json_file in enumerate(jsons, 1):
         texts = [DOCUMENT_PREFIX + c['text'] for c in merged_chunks]
         embeddings = load_cached(json_file, texts)
         if embeddings is None:
+            if ollama_down:
+                # Later files may still have cached embeddings, so they are
+                # read; one that needs Ollama is not tried, not waited on.
+                failed.append((json_file, "not embedded: Ollama is unreachable"))
+                not_tried += 1
+                continue
             embeddings = create_embedding(texts, batch_size=128)
             save_cached(json_file, texts, embeddings)
         else:
@@ -397,13 +405,12 @@ for json_idx, json_file in enumerate(jsons, 1):
         print(f"   [OK] Embedded {chunk_count} chunks")
     except requests.exceptions.ConnectionError as e:
         # Ollama is gone, not unhappy with this one file: the rest would each
-        # wait out the same refusal, so stop and report what was not tried.
+        # wait out the same refusal, so stop asking it. Files with cached
+        # embeddings are still indexed; stopping here used to save an index
+        # without them, replacing a complete one.
         print(f"   [ERROR] Failed to process {json_file}: {e}")
         failed.append((json_file, str(e)))
-        untried = jsons[json_idx:]
-        failed.extend((name, "not embedded: Ollama is unreachable") for name in untried)
-        print(f"   [ERROR] Ollama is unreachable; stopping with {len(untried)} file(s) not embedded.")
-        break
+        ollama_down = True
     except Exception as e:
         # Embedding is the slow part of this pipeline. Aborting the whole run
         # for one unreadable file threw away every file already embedded, so
@@ -413,6 +420,10 @@ for json_idx, json_file in enumerate(jsons, 1):
         continue
     finally:
         print(f"PROGRESS {json_idx}/{len(jsons)}", flush=True)
+
+if ollama_down:
+    print(f"\n[ERROR] Ollama is unreachable; {not_tried} file(s) not embedded"
+          " after the first failure (files with cached embeddings were still indexed).")
 
 if not my_dicts:
     print("\n[ERROR] No chunks to process!")
