@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The jobs only read the repository; nothing here needs the default token's
+# write access.
+permissions:
+  contents: read
+
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
@@ -44,6 +49,10 @@ jobs:
       # `chunk_coun` behind and every test still passed).
       - name: Check for undefined names and other pyflakes errors
         run: ruff check . --select F
+
+      # Report only: every rule, summarised by count, never failing the build.
+      - name: Ruff report on all rules (informational)
+        run: ruff check . --select ALL --statistics --exit-zero
 
       - name: Run tests
         run: pytest tests/ -q
