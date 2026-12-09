@@ -61,7 +61,7 @@ OLLAMA_START_WAIT_S = 30
 # model on a slow machine can need longer than the default.
 OLLAMA_TIMEOUT = int(os.environ.get("OLLAMA_TIMEOUT", "120"))
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 ANSWER_MODEL = os.environ.get("ANSWER_MODEL", "qwen2.5:1.5b")
 

@@ -18,7 +18,7 @@ preflight.require(embeddings=True)
 # the name with escapes instead of raising UnicodeEncodeError mid-run.
 sys.stdout.reconfigure(errors="backslashreplace")
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 # Batches in flight at once. Ollama serialises work internally, so a few is
 # plenty — this is about not leaving the GPU idle between requests.
