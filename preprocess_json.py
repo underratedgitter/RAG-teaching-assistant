@@ -201,8 +201,6 @@ def _make_session():
     return session
 
 
-session = _make_session()
-
 def _vectors(response, texts):
     """The embeddings in a reply, which must be one per text.
 
@@ -217,31 +215,34 @@ def _vectors(response, texts):
 
 def _embed_batch(batch):
     """Embed one batch, falling back to one-at-a-time if the batch fails."""
-    try:
-        r = session.post(f"{OLLAMA_URL}/api/embed",
-            json={"model": EMBED_MODEL, "input": batch},
-            timeout=OLLAMA_TIMEOUT)
-        r.raise_for_status()
-        return _vectors(r, batch)
-    except requests.exceptions.ConnectionError:
-        # Nobody is listening: asking again one text at a time would only
-        # wait out the same refusal once per text.
-        raise
-    except requests.exceptions.RequestException as e:
-        print(f"   [WARNING] Embedding request failed: {e}")
-        if len(batch) == 1:
-            raise
-        # Retrying one at a time isolates a transient or size-related batch
-        # failure. A text that still fails alone raises, so the file is
-        # reported as failed rather than saved with misaligned embeddings.
-        out = []
-        for text in batch:
+    # One session per call, so the threads of create_embedding never share
+    # one: requests.Session is not documented as thread-safe.
+    with _make_session() as session:
+        try:
             r = session.post(f"{OLLAMA_URL}/api/embed",
-                json={"model": EMBED_MODEL, "input": [text]},
+                json={"model": EMBED_MODEL, "input": batch},
                 timeout=OLLAMA_TIMEOUT)
             r.raise_for_status()
-            out.extend(_vectors(r, [text]))
-        return out
+            return _vectors(r, batch)
+        except requests.exceptions.ConnectionError:
+            # Nobody is listening: asking again one text at a time would only
+            # wait out the same refusal once per text.
+            raise
+        except requests.exceptions.RequestException as e:
+            print(f"   [WARNING] Embedding request failed: {e}")
+            if len(batch) == 1:
+                raise
+            # Retrying one at a time isolates a transient or size-related batch
+            # failure. A text that still fails alone raises, so the file is
+            # reported as failed rather than saved with misaligned embeddings.
+            out = []
+            for text in batch:
+                r = session.post(f"{OLLAMA_URL}/api/embed",
+                    json={"model": EMBED_MODEL, "input": [text]},
+                    timeout=OLLAMA_TIMEOUT)
+                r.raise_for_status()
+                out.extend(_vectors(r, [text]))
+            return out
 
 
 def create_embedding(text_list, batch_size=128):
@@ -349,6 +350,8 @@ chunk_id = 0
 total_chunks = 0
 failed = []
 cached_files = 0
+ollama_down = False   # once set, only files whose embeddings are cached can still be indexed
+not_tried = 0
 
 for json_idx, json_file in enumerate(jsons, 1):
     try:
@@ -374,6 +377,12 @@ for json_idx, json_file in enumerate(jsons, 1):
         texts = [DOCUMENT_PREFIX + c['text'] for c in merged_chunks]
         embeddings = load_cached(json_file, texts)
         if embeddings is None:
+            if ollama_down:
+                # Later files may still have cached embeddings, so they are
+                # read; one that needs Ollama is not tried, not waited on.
+                failed.append((json_file, "not embedded: Ollama is unreachable"))
+                not_tried += 1
+                continue
             embeddings = create_embedding(texts, batch_size=128)
             save_cached(json_file, texts, embeddings)
         else:
@@ -397,13 +406,12 @@ for json_idx, json_file in enumerate(jsons, 1):
         print(f"   [OK] Embedded {chunk_count} chunks")
     except requests.exceptions.ConnectionError as e:
         # Ollama is gone, not unhappy with this one file: the rest would each
-        # wait out the same refusal, so stop and report what was not tried.
+        # wait out the same refusal, so stop asking it. Files with cached
+        # embeddings are still indexed; stopping here used to save an index
+        # without them, replacing a complete one.
         print(f"   [ERROR] Failed to process {json_file}: {e}")
         failed.append((json_file, str(e)))
-        untried = jsons[json_idx:]
-        failed.extend((name, "not embedded: Ollama is unreachable") for name in untried)
-        print(f"   [ERROR] Ollama is unreachable; stopping with {len(untried)} file(s) not embedded.")
-        break
+        ollama_down = True
     except Exception as e:
         # Embedding is the slow part of this pipeline. Aborting the whole run
         # for one unreadable file threw away every file already embedded, so
@@ -414,6 +422,10 @@ for json_idx, json_file in enumerate(jsons, 1):
     finally:
         print(f"PROGRESS {json_idx}/{len(jsons)}", flush=True)
 
+if ollama_down:
+    print(f"\n[ERROR] Ollama is unreachable; {not_tried} file(s) not embedded"
+          " after the first failure (files with cached embeddings were still indexed).")
+
 if not my_dicts:
     print("\n[ERROR] No chunks to process!")
     if failed:
@@ -421,6 +433,13 @@ if not my_dicts:
         for name, err in failed:
             print(f"      {name}: {err}")
     sys.exit(1)
+
+if ollama_down and os.path.exists("chunks.json"):
+    # Saving now would replace an index that has these lectures with one that
+    # lacks the files Ollama could not embed.
+    print("\n[WARNING] Ollama was unreachable; previous index kept unchanged"
+          f" ({len(failed)} file(s) not updated).")
+    sys.exit(PARTIAL_FAILURE)
 
 print(f"\n[>] Creating DataFrame with {len(my_dicts)} total chunks...")
 df = pd.DataFrame.from_records(my_dicts)
@@ -449,7 +468,6 @@ if failed:
         print(f"     {name}: {err}")
     print("   Everything else was embedded and saved.")
 
-session.close()
 
 if failed:
     sys.exit(PARTIAL_FAILURE)

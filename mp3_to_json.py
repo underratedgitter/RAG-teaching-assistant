@@ -4,6 +4,7 @@ import sys
 import time
 
 import preflight
+from media import strip_video_extension
 
 # Before the heavy imports below, so a missing package is a message, not a traceback.
 preflight.require(whisper=True)
@@ -171,6 +172,14 @@ _beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 # model never has to decode. Set WHISPER_VAD=0 to disable.
 _use_vad = os.environ.get("WHISPER_VAD", "1") != "0"
 
+# The spoken language. "en" is the long-standing behaviour, and it avoids
+# language detection misreading a recording that opens with silence or music.
+# Set WHISPER_LANGUAGE to another ISO 639-1 code (de, fr, hi, ...) for other
+# lectures, or to "auto" to let the model detect it per recording.
+_language = os.environ.get("WHISPER_LANGUAGE", "en")
+if _language == "auto":
+    _language = None
+
 
 def split_audio_name(audio):
     """Extract (number, title) from an audio filename."""
@@ -179,10 +188,7 @@ def split_audio_name(audio):
         parts = name.split("_", 1)
         number = parts[0]
         title = parts[1] if len(parts) > 1 else name
-        for ext in ('.mp4', '.avi', '.mkv', '.mov'):
-            if title.lower().endswith(ext):
-                title = title[:-len(ext)]
-                break
+        title = strip_video_extension(title)
     else:
         number = "1"
         title = name
@@ -224,7 +230,7 @@ def transcribe(path, use_vad):
     """
     segments, info = model.transcribe(
         path,
-        language="en",
+        language=_language,
         task="transcribe",
         beam_size=_beam_size,
         vad_filter=use_vad,

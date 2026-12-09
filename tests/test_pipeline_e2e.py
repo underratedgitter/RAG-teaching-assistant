@@ -361,6 +361,45 @@ def test_embedding_stops_after_the_first_unreachable_file(workspace):
     assert not (workspace.root / "chunks.json").exists()
 
 
+def _indexed_with_a_changed_middle_lecture(workspace):
+    """Three lectures indexed, then the middle one edited while Ollama is gone."""
+    jsons = workspace.root / "jsons"
+    jsons.mkdir()
+
+    def write(number, text):
+        (jsons / f"{number}_lecture{number}.mp4.mp3.json").write_text(json.dumps({"chunks": [
+            {"number": str(number), "title": f"lecture{number}", "start": 0.0, "end": 5.0, "text": text},
+        ]}), encoding="utf-8")
+
+    for number in range(3):
+        write(number, "some words")
+    assert _run(workspace, "preprocess_json.py").returncode == 0
+    write(1, "other words")   # needs Ollama; the lectures around it are cached
+    _FakeOllama.drop.set()
+
+
+def test_an_unreachable_ollama_does_not_shrink_the_saved_index(workspace):
+    _indexed_with_a_changed_middle_lecture(workspace)
+    before = (workspace.root / "chunks.json").read_bytes()
+
+    rerun = _run(workspace, "preprocess_json.py")
+
+    assert rerun.returncode == 2, rerun.stdout
+    assert "previous index kept" in rerun.stdout
+    assert (workspace.root / "chunks.json").read_bytes() == before
+    assert set(_dashboard_loader(workspace).df["title"]) == {"lecture0", "lecture1", "lecture2"}
+
+
+def test_an_unreachable_ollama_still_indexes_cached_files_when_there_is_no_index(workspace):
+    _indexed_with_a_changed_middle_lecture(workspace)
+    (workspace.root / "chunks.json").unlink()
+
+    rerun = _run(workspace, "preprocess_json.py")
+
+    assert rerun.returncode == 2, rerun.stdout
+    assert set(_dashboard_loader(workspace).df["title"]) == {"lecture0", "lecture2"}
+
+
 def test_a_transcript_with_no_speech_is_not_a_failed_embedding(workspace):
     jsons = workspace.root / "jsons"
     jsons.mkdir()

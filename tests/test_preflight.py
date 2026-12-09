@@ -70,6 +70,9 @@ def test_the_defaults_are_valid():
     ("WHISPER_COMPUTE_TYPE", "fp16"),
     ("WHISPER_BEAM_SIZE", "0"),
     ("WHISPER_VAD", "yes"),
+    ("WHISPER_LANGUAGE", "english"),
+    ("WHISPER_LANGUAGE", "EN"),
+    ("WHISPER_LANGUAGE", ""),
     ("WHISPER_CPU_THREADS", "-2"),
     ("CLEAR_ON_START", "yes"),
 ])
@@ -92,6 +95,9 @@ def test_a_bad_value_names_the_variable_and_the_rule(name, value):
     ("WHISPER_DEVICE", ""),
     ("WHISPER_COMPUTE_TYPE", "int8_float16"),
     ("WHISPER_VAD", "0"),
+    ("WHISPER_LANGUAGE", "auto"),
+    ("WHISPER_LANGUAGE", "de"),
+    ("WHISPER_LANGUAGE", "yue"),
     ("WHISPER_CPU_THREADS", "0"),
     ("CLEAR_ON_START", "1"),
 ])

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import media
 from _pipeline import WHISPER_CONFIG, load
 
 ROOT = Path(__file__).parent.parent
@@ -23,9 +24,9 @@ def _video_helpers(tmp_path, monkeypatch):
     return load(
         "video_to_mp3.py",
         functions="all",
-        constants={"PARTIAL_FAILURE", "VIDEO_EXTENSIONS"},
+        constants={"PARTIAL_FAILURE"},
         namespace={
-            "os": os, "json": json, "re": re, "tempfile": tempfile,
+            "is_video": media.is_video, "os": os, "json": json, "re": re, "tempfile": tempfile,
             "subprocess": subprocess, "sys": sys, "time": time,
         },
     )
@@ -33,7 +34,9 @@ def _video_helpers(tmp_path, monkeypatch):
 
 def _extract(path, name):
     """Pull one function out of a pipeline script without running the script."""
-    return load(path, functions=[name], namespace={"os": os, "json": json})[name]
+    return load(path, functions=[name], namespace={
+        "os": os, "json": json, "strip_video_extension": media.strip_video_extension,
+    })[name]
 
 
 def test_zero_byte_audio_keeps_same_output_name(tmp_path, monkeypatch):

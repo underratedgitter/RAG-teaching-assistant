@@ -25,6 +25,7 @@ import pandas as pd
 import pytest
 import requests
 
+import media
 import preflight
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
@@ -37,7 +38,6 @@ _FUNCTIONS = {
     "_matrix_matches_dataframe",
     "_local_ollama_host",
     "_format_size",
-    "_is_video",
     "_parse_progress",
     "_clean_field",
     "_neutralise_tags",
@@ -84,7 +84,6 @@ _CONSTANTS = {
     "QUERY_PREFIX",
     "SYSTEM_PROMPT",
     "LOW_RELEVANCE_NOTE",
-    "VIDEO_EXTENSIONS",
     "GENERATION_OPTIONS",
     "NUM_PREDICT",
     "CHARS_PER_TOKEN",
@@ -222,6 +221,8 @@ def _namespace():
         "pd": pd,
         "requests": requests,
         "preflight": preflight,
+        "VIDEO_EXTENSIONS": media.VIDEO_EXTENSIONS,
+        "is_video": media.is_video,
         "threading": _StubThreading(),
         "filedialog": SimpleNamespace(askopenfilenames=lambda **kwargs: ()),
         "messagebox": SimpleNamespace(
@@ -297,14 +298,6 @@ def test_the_loader_never_unpickles_anything():
 
 
 # ── video extensions are matched case-insensitively ───────────────────────
-
-def test_is_video_ignores_case(ns):
-    assert ns["_is_video"]("Lecture.MP4") is True
-    assert ns["_is_video"]("lecture.mp4") is True
-    assert ns["_is_video"]("Lecture.MOV") is True
-    assert ns["_is_video"]("notes.txt") is False
-    assert ns["_is_video"]("mp4") is False
-
 
 def test_status_counts_an_uppercase_extension(ns, tmp_path):
     videos = tmp_path / "videos"
@@ -752,6 +745,59 @@ def test_the_fallback_is_logged_with_its_scores(ns):
     assert any(line == "No chunk above 0.30 — using best 3 "
                        "(similarity 0.22, 0.19, 0.18)"
                for line in logs)
+
+
+def _excerpts_sent(session):
+    return _request(session, "/api/generate")["json"]["prompt"].count('video="')
+
+
+def test_only_chunks_above_the_threshold_are_used_when_some_clear_it(ns):
+    """A single good match is not padded out with the fallback chunks."""
+    df, matrix = _corpus([0.80, 0.29, 0.10])
+    app, session, logs = _answer_app(df, matrix)
+
+    ns["_answer"](app, "What is this?")
+
+    assert "Using 1 chunks (similarity 0.80)" in logs
+    assert _excerpts_sent(session) == 1
+    assert not any(line.startswith("No chunk above") for line in logs)
+
+
+def test_a_chunk_below_the_threshold_is_left_out_of_the_prompt(ns):
+    df, matrix = _corpus([0.90, 0.31, 0.29])
+    app, session, logs = _answer_app(df, matrix)
+
+    ns["_answer"](app, "What is this?")
+
+    assert "Using 2 chunks (similarity 0.90, 0.31)" in logs
+    prompt = _request(session, "/api/generate")["json"]["prompt"]
+    assert "chunk 0" in prompt and "chunk 1" in prompt
+    assert "chunk 2" not in prompt
+
+
+def test_no_more_than_top_k_chunks_are_sent_however_many_match(ns):
+    top_k = ns["TOP_K"]
+    df, matrix = _corpus([0.95 - 0.01 * i for i in range(top_k + 4)])
+    app, session, logs = _answer_app(df, matrix)
+
+    ns["_answer"](app, "What is this?")
+
+    assert f"Using {top_k} chunks" in next(line for line in logs if line.startswith("Using "))
+    assert _excerpts_sent(session) == top_k
+
+
+def test_the_fallback_sends_the_best_fallback_k_chunks_in_the_prompt(ns):
+    df, matrix = _corpus([0.10, 0.25, 0.20, 0.05, 0.15])
+    app, session, logs = _answer_app(df, matrix)
+
+    ns["_answer"](app, "What is this?")
+
+    assert any(line.startswith("No chunk above 0.30") for line in logs)
+    assert _excerpts_sent(session) == ns["FALLBACK_K"]
+    prompt = _request(session, "/api/generate")["json"]["prompt"]
+    for best in ("chunk 1", "chunk 2", "chunk 4"):
+        assert best in prompt
+    assert "chunk 3" not in prompt
 
 
 def _shown(app):
