@@ -258,7 +258,8 @@ def _hub_reachable():
         return False
     try:
         parts = urlparse(os.environ.get("HF_ENDPOINT") or "https://huggingface.co")
-        address = (parts.hostname or "huggingface.co", parts.port or 443)
+        default_port = 80 if parts.scheme == "http" else 443
+        address = (parts.hostname or "huggingface.co", parts.port or default_port)
     except ValueError:      # a port that is not a number
         return False
     try:

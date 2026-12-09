@@ -1,4 +1,5 @@
 """Startup checks: what is reported, what it blocks, and what the scripts do about it."""
+import contextlib
 import json
 import os
 import subprocess
@@ -249,6 +250,24 @@ def test_the_hub_is_checked_at_the_configured_endpoint(monkeypatch):
     monkeypatch.setattr(preflight.socket, "create_connection", connect)
     assert preflight._hub_reachable() is True
     assert asked == [("mirror.example", 8443)]
+
+
+@pytest.mark.parametrize("endpoint, port", [
+    ("http://mirror.example", 80),
+    ("https://mirror.example", 443),
+    ("http://mirror.example:8080", 8080),
+])
+def test_a_hub_endpoint_without_a_port_is_checked_on_its_schemes_port(monkeypatch, endpoint, port):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("HF_ENDPOINT", endpoint)
+
+    def listens_only_on_the_expected_port(address, timeout=None):
+        if address != ("mirror.example", port):
+            raise OSError("connection refused")
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(preflight.socket, "create_connection", listens_only_on_the_expected_port)
+    assert preflight._hub_reachable() is True
 
 
 def test_the_dashboard_checks_include_the_weights(monkeypatch):
