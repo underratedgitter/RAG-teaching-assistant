@@ -14,6 +14,7 @@ entry point needs only the standard library, so the launcher can run it before
 requirements are installed: requests is optional, and faster-whisper is only
 ever imported in a child process.
 """
+import http.client
 import importlib
 import json
 import math
@@ -107,9 +108,18 @@ def _text(value):
         raise ValueError("must not be empty")
 
 
+def _http_url(value):
+    """The parsed address, or None unless it is http(s) with a host and a usable port."""
+    try:
+        parts = urlparse(value)
+        _ = parts.port      # raises ValueError for a port that is not 0-65535
+    except ValueError:
+        return None
+    return parts if parts.scheme in ("http", "https") and parts.hostname else None
+
+
 def _url(value):
-    parts = urlparse(value)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    if _http_url(value) is None:
         raise ValueError("must be an http(s) address such as " + DEFAULTS["OLLAMA_URL"])
 
 
@@ -246,11 +256,13 @@ def _hub_reachable():
     """Whether the Hugging Face Hub, where Whisper weights come from, answers."""
     if os.environ.get("HF_HUB_OFFLINE") == "1":
         return False
-    parts = urlparse(os.environ.get("HF_ENDPOINT") or "https://huggingface.co")
     try:
-        with socket.create_connection(
-            (parts.hostname or "huggingface.co", parts.port or 443), timeout=CHECK_TIMEOUT
-        ):
+        parts = urlparse(os.environ.get("HF_ENDPOINT") or "https://huggingface.co")
+        address = (parts.hostname or "huggingface.co", parts.port or 443)
+    except ValueError:      # a port that is not a number
+        return False
+    try:
+        with socket.create_connection(address, timeout=CHECK_TIMEOUT):
             return True
     except OSError:
         return False
@@ -296,6 +308,9 @@ def _get_tags(url):
     not. Either way an unreachable host raises ConnectionError or Timeout
     (requests' or the builtin ones) and a bad reply raises ValueError.
     """
+    # urlopen would also read a file: address, so only http(s) gets that far.
+    if _http_url(url) is None:
+        raise ValueError(f"{url!r} is not an http(s) address")
     endpoint = f"{url.rstrip('/')}/api/tags"
     if requests is not None:
         reply = requests.get(endpoint, timeout=CHECK_TIMEOUT)
@@ -313,7 +328,7 @@ def _get_tags(url):
 # What "nobody is listening" looks like, from either HTTP client.
 _UNREACHABLE = (ConnectionError, TimeoutError) + (
     (requests.ConnectionError, requests.Timeout) if requests is not None else ())
-_BAD_REPLY = (ValueError, KeyError, TypeError, AttributeError) + (
+_BAD_REPLY = (ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) + (
     (requests.RequestException,) if requests is not None else ())
 
 

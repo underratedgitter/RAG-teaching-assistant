@@ -701,3 +701,56 @@ def test_the_script_runs_with_only_the_standard_library(fake_ollama, tmp_path):
     assert "Traceback" not in done.stderr, done.stderr
     assert "ok       model nomic-embed-text" in done.stdout
     assert "ok       model qwen2.5:1.5b" in done.stdout
+
+
+# ── malformed addresses and replies ─────────────────────────────────────────
+
+@pytest.mark.parametrize("value", [
+    "http://localhost:abc", "http://localhost:99999", "http://:11434", "http:///api",
+])
+def test_an_ollama_url_with_no_host_or_a_bad_port_is_rejected(value):
+    # A bad port passed the check and then raised ValueError in the dashboard's
+    # startup thread, which ended without warming the models.
+    [error] = preflight.check_config({"OLLAMA_URL": value})
+    assert error.startswith(f"OLLAMA_URL={value!r} must")
+
+
+def test_the_standard_library_path_refuses_a_non_http_address(monkeypatch, tmp_path):
+    # urlopen also opens file: and ftp: addresses; a model list must not be
+    # read from the local disk because OLLAMA_URL said so.
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api" / "tags").write_text(
+        json.dumps({"models": [{"name": "nomic-embed-text:latest"}]}), encoding="utf-8")
+    monkeypatch.setattr(preflight, "requests", None)
+    [problem] = preflight.check_ollama(tmp_path.as_uri(), "nomic-embed-text")
+    assert "did not return an Ollama model list" in problem.message
+
+
+def test_a_server_that_does_not_speak_http_is_reported_not_raised(monkeypatch):
+    import socket
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def garbage():
+        connection, _ = listener.accept()
+        connection.recv(4096)
+        connection.sendall(b"this is not http\r\n\r\n")
+        connection.close()
+
+    thread = threading.Thread(target=garbage, daemon=True)
+    thread.start()
+    monkeypatch.setattr(preflight, "requests", None)
+    try:
+        [problem] = preflight.check_ollama(
+            f"http://127.0.0.1:{listener.getsockname()[1]}", "nomic-embed-text")
+    finally:
+        listener.close()
+    thread.join(5)
+    assert set(problem.blocks) == {PROCESS, ASK}
+
+
+def test_a_hub_endpoint_with_a_bad_port_is_unreachable_not_an_error(monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example:abc")
+    assert preflight._hub_reachable() is False
