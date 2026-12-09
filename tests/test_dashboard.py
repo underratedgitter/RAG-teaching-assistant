@@ -1948,6 +1948,8 @@ def test_start_up_sweeps_the_partial_copies_an_interrupted_upload_left(ns, tmp_p
 @pytest.mark.parametrize("size, text", [
     (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KB"), (5 * 1024 ** 2, "5.0 MB"),
     (int(2.5 * 1024 ** 3), "2.5 GB"),
+    # Just under a unit boundary reads as the next unit, not as "1024.0 KB".
+    (1024 ** 2 - 1, "1.0 MB"), (1024 ** 3 - 1, "1.0 GB"),
 ])
 def test_sizes_are_shown_in_readable_units(ns, size, text):
     assert ns["_format_size"](size) == text

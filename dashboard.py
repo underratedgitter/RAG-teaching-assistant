@@ -269,7 +269,7 @@ def _format_size(size):
         return f"{size} B"
     value = size / 1024
     for unit in ("KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
+        if round(value, 1) < 1024 or unit == "GB":
             return f"{value:.1f} {unit}"
         value /= 1024
 
