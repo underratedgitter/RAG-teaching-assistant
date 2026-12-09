@@ -26,6 +26,7 @@ _POLL_STOPPER = "_stop_polling"
 
 _FUNCTIONS = {
     "_clean_field", "_neutralise_tags", "_time_parts", "build_prompt", "format_sources",
+    "merge_adjacent_rows",
     "_estimate_tokens", "_excerpt_tokens", "_excerpt_budget", "_fit_rows", "_num_ctx",
 }
 _METHODS = {

@@ -327,6 +327,64 @@ def format_sources(rows, limit=3, low_relevance=False):
     return f"{label} " + "; ".join(seen[:limit])
 
 
+def merge_adjacent_rows(rows, gap=1.0):
+    """Merge hits that overlap or touch in the same video into one block.
+
+    Neighbouring chunks of one lecture otherwise fill the top-k and list
+    nearly the same range in Sources. `rows` are best match first; each
+    block takes the metadata and the rank of its best hit, and the result
+    keeps that order. Hits less than `gap` seconds apart count as touching.
+    Rows without a usable start and end are passed through as they are.
+    """
+    def span(row):
+        try:
+            start, end = float(row["start"]), float(row["end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (start, end) if np.isfinite(start) and np.isfinite(end) and start <= end else None
+
+    def join(first, second, min_words=3):
+        # Chunks overlap by whole segments, so the tail of one is the head of
+        # the next. Fewer than min_words shared words is a coincidence ("the"),
+        # not an overlap, and is kept.
+        a, b = first.split(), second.split()
+        for n in range(min(len(a), len(b)), min_words - 1, -1):
+            if a[-n:] == b[:n]:
+                return " ".join(a + b[n:])
+        return " ".join(a + b)
+
+    blocks = []      # (rank, row)
+    by_video = {}    # (number, title) -> [(start, end, rank, row)]
+    for rank, row in enumerate(rows):
+        bounds = span(row)
+        if bounds is None:
+            blocks.append((rank, row))
+        else:
+            key = (str(row.get("number")), str(row.get("title")))
+            by_video.setdefault(key, []).append((*bounds, rank, row))
+
+    for hits in by_video.values():
+        hits.sort(key=lambda hit: hit[:2])
+        run = []     # the hits being merged, in time order
+        for hit in hits + [None]:
+            if run and (hit is None or hit[0] > max(h[1] for h in run) + gap):
+                best = min(run, key=lambda h: h[2])
+                if len(run) == 1:
+                    blocks.append((best[2], best[3]))
+                else:
+                    text = str(run[0][3].get("text", ""))
+                    for h in run[1:]:
+                        text = join(text, str(h[3].get("text", "")))
+                    blocks.append((best[2], {**best[3], "start": run[0][0],
+                                             "end": max(h[1] for h in run), "text": text}))
+                run = []
+            if hit is not None:
+                run.append(hit)
+
+    blocks.sort(key=lambda block: block[0])
+    return [row for _, row in blocks]
+
+
 def build_prompt(rows, question, tag, low_relevance=False):
     """Build the user prompt: tagged excerpts, then the tagged question.
 
@@ -1280,7 +1338,7 @@ class RAGDashboard:
             # The tag is random per request, so the system prompt cannot know
             # it in advance and pasted content cannot close its own block.
             tag = secrets.token_hex(8)
-            rows = _fit_rows(chunks.to_dict("records"), _excerpt_budget(question))
+            rows = _fit_rows(merge_adjacent_rows(chunks.to_dict("records")), _excerpt_budget(question))
             prompt = build_prompt(rows, question, tag, low_relevance=fallback)
 
             r = session.post(f"{OLLAMA_URL}/api/generate",
