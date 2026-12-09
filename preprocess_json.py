@@ -133,18 +133,23 @@ def save_artifacts(df, corpus_id):
 
     try:
         matrix = np.vstack(df["embedding"].values).astype(np.float32, copy=False)
-        with open(tmp_matrix, "wb") as handle:
-            np.save(handle, matrix)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_matrix, "embedding_matrix.npy")
-
+        # Sidecar first, then matrix, then chunks. The dashboard accepts a
+        # corpus when the chunk file and the sidecar name the same id, so the
+        # sidecar must change before the matrix does: a crash after the matrix
+        # but before the sidecar would leave the old chunks and sidecar, which
+        # agree, in front of a matrix that belongs to the new corpus.
         meta = {"corpus_id": corpus_id, "rows": len(df), "model": EMBED_MODEL}
         with open(tmp_meta, "w", encoding="utf-8") as handle:
             json.dump(meta, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_meta, "embedding_matrix.meta.json")
+
+        with open(tmp_matrix, "wb") as handle:
+            np.save(handle, matrix)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_matrix, "embedding_matrix.npy")
 
         columns = [c for c in df.columns if c != "embedding"]
         chunks = [

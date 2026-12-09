@@ -357,6 +357,61 @@ def test_artifacts_record_a_matching_corpus_id(tmp_path, monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "crash_replacing", ["embedding_matrix.npy", "embedding_matrix.meta.json", "chunks.json"]
+)
+def test_a_crash_between_artifact_writes_never_pairs_chunks_with_a_foreign_matrix(
+    tmp_path, monkeypatch, crash_replacing
+):
+    """The dashboard accepts a corpus when the chunk file and the sidecar agree.
+
+    Replacing the matrix before the sidecar left a window where the new matrix
+    sat beside the old sidecar and the old chunks: they agreed, the row counts
+    matched, and every answer pointed at the wrong chunk.
+    """
+    monkeypatch.chdir(tmp_path)
+    import numpy as np
+    import pandas as pd
+
+    monkeypatch.setenv("EMBED_MODEL", "nomic-embed-text")
+    ns = load(
+        "preprocess_json.py",
+        functions=["cache_key", "save_artifacts", "_plain"],
+        constants={"EMBED_MODEL", "DOCUMENT_PREFIX", "CACHE_DIR"},
+        namespace={"os": os, "json": json, "hashlib": hashlib, "np": np, "pd": pd},
+    )
+
+    def frame(vectors, texts):
+        return pd.DataFrame.from_records([
+            {"number": "1", "title": "L", "start": 0.0, "end": 1.0, "text": text,
+             "chunk_id": i, "embedding": np.array(vector, dtype=np.float32)}
+            for i, (vector, text) in enumerate(zip(vectors, texts))
+        ])
+
+    old_vectors = [[1.0, 0.0], [0.0, 1.0]]
+    new_vectors = [[0.0, 1.0], [1.0, 0.0]]
+    old_id, new_id = ns["cache_key"](["a", "b"]), ns["cache_key"](["c", "d"])
+    ns["save_artifacts"](frame(old_vectors, ["a", "b"]), old_id)
+
+    real_replace = os.replace
+
+    def crashing_replace(source, target, *args, **kwargs):
+        if os.path.basename(target) == crash_replacing:
+            raise OSError("power cut")
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", crashing_replace)
+    with pytest.raises(OSError, match="power cut"):
+        ns["save_artifacts"](frame(new_vectors, ["c", "d"]), new_id)
+
+    chunks_id = json.loads(Path("chunks.json").read_text(encoding="utf-8"))["corpus_id"]
+    meta_id = json.loads(
+        Path("embedding_matrix.meta.json").read_text(encoding="utf-8"))["corpus_id"]
+    if chunks_id == meta_id:      # what the dashboard would load
+        expected = {old_id: old_vectors, new_id: new_vectors}[chunks_id]
+        assert np.load("embedding_matrix.npy").tolist() == expected
+
+
 def test_matrix_from_another_corpus_is_rejected():
     ns = load("dashboard.py", functions=["_matrix_matches_dataframe"])
 
