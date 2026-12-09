@@ -917,7 +917,14 @@ class RAGDashboard:
         m = np.ascontiguousarray(self.embedding_matrix, dtype=np.float32)
         if not m.flags.writeable:
             m = m.copy()
+        # A NaN or infinite row sorts above every real score, so it would take
+        # a top-k slot from a genuine match. Zero scores it as unrelated.
+        # The norms are non-finite exactly when a row is, and are already
+        # computed, so no corpus-sized temporary is needed to find them.
         norms = np.sqrt(np.einsum("ij,ij->i", m, m))
+        unusable = ~np.isfinite(norms)
+        m[unusable] = 0.0
+        norms[unusable] = 1.0
         norms[norms == 0] = 1.0          # a zero vector would divide by zero
         m /= norms[:, None]
         self.embedding_matrix = m
