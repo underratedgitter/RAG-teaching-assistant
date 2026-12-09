@@ -528,3 +528,16 @@ def test_a_group_of_zombies_counts_as_gone(monkeypatch):
     monkeypatch.setattr(os, "killpg", killpg)
 
     assert ns["_wait_for_group_exit"](SimpleNamespace(pid=12345), 0.1) is True
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_stopping_a_group_of_zombies_is_not_an_error(monkeypatch, force):
+    """The same EPERM reaches the signal: it ran in a Timer and in the Tk callback."""
+    ns = _namespace()
+
+    def killpg(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", killpg)
+
+    ns["_stop_process_tree"](SimpleNamespace(pid=12345), force=force)

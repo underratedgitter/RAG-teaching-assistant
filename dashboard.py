@@ -176,8 +176,8 @@ def _stop_process_tree(process, force=False):
         return
     try:
         os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        pass        # gone; macOS answers EPERM for a group of unreaped zombies
 
 
 def _wait_for_group_exit(process, timeout):
