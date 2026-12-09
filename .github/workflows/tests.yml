@@ -27,14 +27,19 @@ jobs:
         os: [ubuntu-latest]
         python-version: ['3.11', '3.12', '3.13', '3.14']
         include:
-          # One Python on macOS keeps the job count down. Windows is not
-          # tested: the suite reads dashboard.py without an encoding and the
-          # runner's cp1252 default cannot decode it.
+          # One Python on macOS keeps the job count down. Windows has no job
+          # yet: the suite now reads and writes text as UTF-8 (see
+          # tests/test_text_encoding.py), but whether to run it there is
+          # undecided.
           - os: macos-latest
             python-version: '3.12'
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # No later step pushes or calls git, so the token need not stay in
+          # the checkout's git config.
+          persist-credentials: false
 
       - uses: actions/setup-python@v7
         with:
