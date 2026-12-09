@@ -17,14 +17,21 @@ concurrency:
 
 jobs:
   test:
-    name: pytest
-    runs-on: ubuntu-latest
+    name: pytest (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     # A hung test must not burn the runner's default six-hour budget.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ['3.11', '3.12', '3.13', '3.14']
+        include:
+          # One Python on macOS keeps the job count down. Windows is not
+          # tested: the suite reads dashboard.py without an encoding and the
+          # runner's cp1252 default cannot decode it.
+          - os: macos-latest
+            python-version: '3.12'
 
     steps:
       - uses: actions/checkout@v7
@@ -56,3 +63,12 @@ jobs:
 
       - name: Run tests
         run: pytest tests/ -q
+
+      # What a user runs first: scripts/start.sh sets up its own venv, runs
+      # the preflight checks and confirms the dashboard imports, without
+      # opening a window.
+      - name: Smoke test the launcher (RAG_NO_GUI=1)
+        if: matrix.python-version == '3.12'
+        env:
+          RAG_NO_GUI: '1'
+        run: ./scripts/start.sh

@@ -44,6 +44,7 @@ _FUNCTIONS = {
     "_time_parts",
     "build_prompt",
     "format_sources",
+    "merge_adjacent_rows",
     "_estimate_tokens",
     "_excerpt_tokens",
     "_excerpt_budget",
@@ -843,6 +844,112 @@ def test_a_repeated_chunk_location_is_listed_once(ns):
     ns["_answer"](app, "What is this?")
 
     assert _shown(app).endswith("Sources: Video 1 (Lecture 1) 0:00\u20130:30")
+
+
+def _hit(number, start, end, text, title="Lecture"):
+    return {"number": number, "title": title, "start": start, "end": end, "text": text}
+
+
+def test_overlapping_hits_from_one_video_become_one_block(ns):
+    rows = [_hit(1, 60, 100, "carried tail one two three. new words here"),
+            _hit(1, 30, 70, "start of it. carried tail one two three.")]
+
+    (block,) = ns["merge_adjacent_rows"](rows)
+
+    assert (block["start"], block["end"]) == (30, 100)
+    assert block["text"] == "start of it. carried tail one two three. new words here"
+
+
+def test_hits_that_touch_or_nearly_touch_are_merged(ns):
+    rows = [_hit(1, 30, 60, "second"), _hit(1, 0, 29.5, "first")]
+
+    (block,) = ns["merge_adjacent_rows"](rows)
+
+    assert (block["start"], block["end"], block["text"]) == (0, 60, "first second")
+
+
+def test_hits_with_a_gap_between_them_stay_separate(ns):
+    rows = [_hit(1, 0, 30, "a"), _hit(1, 90, 120, "b")]
+
+    assert ns["merge_adjacent_rows"](rows) == rows
+
+
+def test_hits_from_different_videos_are_never_merged(ns):
+    rows = [_hit(1, 0, 30, "a", "One"), _hit(2, 0, 30, "b", "Two")]
+
+    assert ns["merge_adjacent_rows"](rows) == rows
+
+
+def test_a_merged_block_keeps_the_rank_of_its_best_hit(ns):
+    rows = [_hit(2, 0, 30, "best other video"),
+            _hit(1, 100, 130, "second, later in the video"),
+            _hit(3, 0, 30, "third"),
+            _hit(1, 70, 101, "fourth, just before it")]
+
+    merged = ns["merge_adjacent_rows"](rows)
+
+    assert [(r["number"], r["start"], r["end"]) for r in merged] == [(2, 0, 30), (1, 70, 130), (3, 0, 30)]
+
+
+def test_a_hit_that_bridges_two_others_joins_all_three(ns):
+    rows = [_hit(1, 0, 30, "w1 w2 w3 w4"), _hit(1, 60, 90, "w5 w6 w7 w8"),
+            _hit(1, 25, 65, "w2 w3 w4 w5 w6 w7")]
+
+    (block,) = ns["merge_adjacent_rows"](rows)
+
+    assert (block["start"], block["end"], block["text"]) == (0, 90, "w1 w2 w3 w4 w5 w6 w7 w8")
+
+
+def test_identical_hits_collapse_to_one(ns):
+    rows = [_hit(1, 0, 30, "same words in the chunk"), _hit(1, 0, 30, "same words in the chunk")]
+
+    (block,) = ns["merge_adjacent_rows"](rows)
+
+    assert block["text"] == "same words in the chunk"
+
+
+def test_a_repeated_word_at_the_seam_is_not_mistaken_for_overlap(ns):
+    rows = [_hit(1, 0, 30, "it is the"), _hit(1, 20, 50, "the end")]
+
+    (block,) = ns["merge_adjacent_rows"](rows)
+
+    assert block["text"] == "it is the the end"
+
+
+def test_hits_without_usable_timestamps_pass_through_unmerged(ns):
+    rows = [_hit(1, None, 30, "a"), _hit(1, float("nan"), 30, "b"),
+            _hit(1, 0, float("inf"), "c"), _hit(1, 0, 30, "d"), _hit(1, 10, 40, "e")]
+
+    merged = ns["merge_adjacent_rows"](rows)
+
+    assert [r["text"] for r in merged[:3]] == ["a", "b", "c"]
+    assert len(merged) == 4 and merged[3]["text"] == "d e"
+
+
+def test_merging_leaves_the_input_rows_unchanged(ns):
+    rows = [_hit(1, 0, 30, "a"), _hit(1, 20, 50, "b")]
+
+    ns["merge_adjacent_rows"](rows)
+
+    assert rows == [_hit(1, 0, 30, "a"), _hit(1, 20, 50, "b")]
+
+
+def test_nothing_in_nothing_out(ns):
+    assert ns["merge_adjacent_rows"]([]) == []
+
+
+def test_neighbouring_chunks_reach_the_model_and_the_sources_as_one_range(ns):
+    df, matrix = _corpus([0.9, 0.8, 0.7])
+    df["number"], df["title"] = 1, "Lecture 1"
+    df["start"], df["end"] = [0, 25, 300], [30, 60, 330]
+    df["text"] = ["alpha beta gamma delta epsilon", "gamma delta epsilon zeta eta", "far away"]
+    app, session, logs = _answer_app(df, matrix)
+
+    ns["_answer"](app, "What is this?")
+
+    assert _excerpts_sent(session) == 2
+    assert "alpha beta gamma delta epsilon zeta eta" in _prompt_of(session)
+    assert _shown(app).endswith("Sources: Video 1 (Lecture 1) 0:00\u20131:00; Video 1 (Lecture 1) 5:00\u20135:30")
 
 
 def test_the_fallback_chunks_are_not_presented_as_sources(ns):

@@ -36,7 +36,7 @@ _CONSTANTS = {
 }
 _FUNCTIONS = {
     "_matrix_matches_dataframe", "_clean_field", "_neutralise_tags", "_time_parts",
-    "build_prompt", "format_sources", "_estimate_tokens", "_excerpt_tokens", "_excerpt_budget",
+    "build_prompt", "format_sources", "merge_adjacent_rows", "_estimate_tokens", "_excerpt_tokens", "_excerpt_budget",
     "_fit_rows", "_num_ctx",
 }
 _METHODS = {"load_embeddings", "_prepare_matrix", "_answer"}
