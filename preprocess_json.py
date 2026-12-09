@@ -268,8 +268,15 @@ def create_embedding(text_list, batch_size=128):
     results = [None] * len(batches)
     with ThreadPoolExecutor(max_workers=EMBED_CONCURRENCY) as pool:
         futures = {pool.submit(_embed_batch, b): i for i, b in enumerate(batches)}
-        for fut in as_completed(futures):
-            results[futures[fut]] = fut.result()   # raises if a batch failed
+        try:
+            for fut in as_completed(futures):
+                results[futures[fut]] = fut.result()   # raises if a batch failed
+        except BaseException:
+            # The file is reported as failed and nothing of it is saved, so
+            # batches that have not started are not worth sending; leaving
+            # them queued made the failure wait for every one of them.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
     return [vec for batch in results for vec in batch]
 

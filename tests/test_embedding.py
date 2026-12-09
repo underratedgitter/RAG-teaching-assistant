@@ -294,6 +294,34 @@ def test_a_failing_batch_propagates(monkeypatch):
         m["create_embedding"]([f"{c}0" for c in "abcde"], batch_size=1)
 
 
+def test_a_failed_batch_stops_the_batches_not_yet_started(monkeypatch):
+    """Nothing is saved for a failed file, so the rest of its batches are wasted work.
+
+    With Ollama gone each one would also wait out its own connection retries
+    before the file is reported as failed.
+    """
+    import threading
+
+    m = load_module(monkeypatch)
+    m["EMBED_CONCURRENCY"] = 1
+    sent = []
+    lock = threading.Lock()
+
+    def embed(batch):
+        with lock:
+            sent.append(batch[0])
+        if batch[0] == "t0":
+            raise RuntimeError("ollama died")
+        time.sleep(0.01)
+        return [[0.0] for _ in batch]
+
+    m["_embed_batch"] = embed
+    with pytest.raises(RuntimeError):
+        m["create_embedding"]([f"t{i}" for i in range(40)], batch_size=1)
+
+    assert len(sent) < 10, f"{len(sent)} of 40 batches were still sent after the first failed"
+
+
 def test_a_short_reply_is_an_error_not_a_misalignment(monkeypatch):
     """Fewer vectors than texts would shift every later chunk onto the wrong embedding."""
     m = load_module(monkeypatch)
