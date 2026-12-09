@@ -120,7 +120,7 @@ def test_the_defaults_match_the_ones_the_scripts_use(monkeypatch):
     import ast
     for script, names in (("dashboard.py", ("OLLAMA_URL", "EMBED_MODEL", "ANSWER_MODEL")),
                           ("preprocess_json.py", ("OLLAMA_URL", "EMBED_MODEL"))):
-        for node in ast.parse((ROOT / script).read_text()).body:
+        for node in ast.parse((ROOT / script).read_text(encoding="utf-8")).body:
             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names:
                 assert node.value.args[1].value == preflight.DEFAULTS[node.targets[0].id], script
 
@@ -431,7 +431,7 @@ def test_video_to_mp3_stops_without_ffmpeg(tmp_path):
 def test_mp3_to_json_stops_without_faster_whisper(tmp_path):
     fake = tmp_path / "fake"
     fake.mkdir()
-    (fake / "faster_whisper.py").write_text("raise ImportError('simulated')\n")
+    (fake / "faster_whisper.py").write_text("raise ImportError('simulated')\n", encoding="utf-8")
     done = _run("mp3_to_json.py", tmp_path, PYTHONPATH=str(fake))
     assert done.returncode == 1
     assert "faster-whisper could not be imported" in done.stderr
@@ -500,7 +500,7 @@ def tools(tmp_path, monkeypatch):
 
     def install(name, script="exit 0"):
         path = tmp_path / name
-        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         path.chmod(0o755)
         return path
 
@@ -581,7 +581,7 @@ def test_auto_pull_pulls_each_missing_model(fake_ollama, tools, monkeypatch, tmp
 
     preflight.main()
 
-    assert (tmp_path / "pulls").read_text().split("\n")[:-1] == ["pull qwen2.5:1.5b"]
+    assert (tmp_path / "pulls").read_text(encoding="utf-8").split("\n")[:-1] == ["pull qwen2.5:1.5b"]
 
 
 def test_without_auto_pull_or_a_terminal_nothing_is_pulled(fake_ollama, tools, monkeypatch, tmp_path):
@@ -686,7 +686,7 @@ def test_the_script_runs_with_only_the_standard_library(fake_ollama, tmp_path):
     url, installed = fake_ollama
     installed += ["nomic-embed-text:latest", "qwen2.5:1.5b"]
     ffmpeg = tmp_path / "ffmpeg"
-    ffmpeg.write_text("#!/bin/sh\nexit 0\n")
+    ffmpeg.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     ffmpeg.chmod(0o755)
     blocked = (
         "import sys, runpy\n"

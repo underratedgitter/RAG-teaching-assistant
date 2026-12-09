@@ -26,7 +26,7 @@ _METHODS = {"load_embeddings", "_prepare_matrix"}
 def _namespace(monkeypatch, embed_model="current"):
     """Exec the loader and the constants it reads into a stub namespace."""
     path = ROOT / "dashboard.py"
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     body = []
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(

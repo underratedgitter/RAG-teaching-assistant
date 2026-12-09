@@ -66,7 +66,7 @@ def _managed(session):
 
 def function_source(name):
     """The source of one top-level function, for asserting on its text."""
-    src = (ROOT / "preprocess_json.py").read_text()
+    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
     start = src.index(f"def {name}")
     rest = src[start:]
     end = re.search(r"\n(?=[^\s#])", rest[len(f"def {name}"):])
@@ -167,7 +167,7 @@ def test_cache_is_read_without_pickle():
 
 def test_no_joblib_left_in_the_pipeline():
     """joblib.load unpickles, so a tampered artifact would run code."""
-    src = (ROOT / "preprocess_json.py").read_text()
+    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
     assert "joblib" not in src
 
 
