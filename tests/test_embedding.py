@@ -66,7 +66,7 @@ def _managed(session):
 
 def function_source(name):
     """The source of one top-level function, for asserting on its text."""
-    src = (ROOT / "preprocess_json.py").read_text()
+    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
     start = src.index(f"def {name}")
     rest = src[start:]
     end = re.search(r"\n(?=[^\s#])", rest[len(f"def {name}"):])
@@ -167,7 +167,7 @@ def test_cache_is_read_without_pickle():
 
 def test_no_joblib_left_in_the_pipeline():
     """joblib.load unpickles, so a tampered artifact would run code."""
-    src = (ROOT / "preprocess_json.py").read_text()
+    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
     assert "joblib" not in src
 
 
@@ -292,6 +292,34 @@ def test_a_failing_batch_propagates(monkeypatch):
     m["_embed_batch"] = boom
     with pytest.raises(RuntimeError):
         m["create_embedding"]([f"{c}0" for c in "abcde"], batch_size=1)
+
+
+def test_a_failed_batch_stops_the_batches_not_yet_started(monkeypatch):
+    """Nothing is saved for a failed file, so the rest of its batches are wasted work.
+
+    With Ollama gone each one would also wait out its own connection retries
+    before the file is reported as failed.
+    """
+    import threading
+
+    m = load_module(monkeypatch)
+    m["EMBED_CONCURRENCY"] = 1
+    sent = []
+    lock = threading.Lock()
+
+    def embed(batch):
+        with lock:
+            sent.append(batch[0])
+        if batch[0] == "t0":
+            raise RuntimeError("ollama died")
+        time.sleep(0.01)
+        return [[0.0] for _ in batch]
+
+    m["_embed_batch"] = embed
+    with pytest.raises(RuntimeError):
+        m["create_embedding"]([f"t{i}" for i in range(40)], batch_size=1)
+
+    assert len(sent) < 10, f"{len(sent)} of 40 batches were still sent after the first failed"
 
 
 def test_a_short_reply_is_an_error_not_a_misalignment(monkeypatch):

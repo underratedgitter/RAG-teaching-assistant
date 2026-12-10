@@ -193,7 +193,7 @@ class _StubSession:
 
 def _namespace():
     """Exec the parts of dashboard.py the tests need into a stub namespace."""
-    tree = ast.parse(DASHBOARD.read_text())
+    tree = ast.parse(DASHBOARD.read_text(encoding="utf-8"))
     body = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in _FUNCTIONS:
@@ -271,7 +271,7 @@ def test_a_sidecar_that_is_not_an_object_authorises_nothing(ns):
 
 def test_a_sidecar_that_is_not_an_object_is_ignored_by_the_loader(ns, tmp_path):
     _write_corpus(tmp_path)
-    (tmp_path / "embedding_matrix.meta.json").write_text(json.dumps(["oops"]))
+    (tmp_path / "embedding_matrix.meta.json").write_text(json.dumps(["oops"]), encoding="utf-8")
     app = SimpleNamespace(base_dir=str(tmp_path), df=None, embedding_matrix=None,
                           _prepare_matrix=lambda: None)
     ns["load_embeddings"](app)
@@ -290,7 +290,7 @@ def test_a_missing_corpus_file_clears_previous_state(ns, tmp_path):
 
 def test_the_loader_never_unpickles_anything():
     """A tampered artifact must not be able to run code when it is loaded."""
-    src = DASHBOARD.read_text()
+    src = DASHBOARD.read_text(encoding="utf-8")
     assert "allow_pickle=True" not in src
     # The legacy file may be named, as the artifact to clean up or ignore;
     # nothing else may refer to the pickle library.
@@ -304,7 +304,7 @@ def test_status_counts_an_uppercase_extension(ns, tmp_path):
     videos = tmp_path / "videos"
     videos.mkdir()
     (videos / "Lecture.MP4").write_bytes(b"")
-    (videos / "notes.txt").write_text("")
+    (videos / "notes.txt").write_text("", encoding="utf-8")
     label = _StubLabel()
     app = SimpleNamespace(videos_dir=str(videos), df=None, status_label=label)
     ns["update_status"](app)
@@ -434,7 +434,7 @@ def test_script_output_reaches_the_terminal_while_the_script_runs(ns, tmp_path, 
         "deadline = time.time() + 10\n"
         "while not os.path.exists('go') and time.time() < deadline:\n"
         "    time.sleep(0.05)\n"
-    )
+    , encoding="utf-8")
     lines = []
     app = SimpleNamespace(base_dir=str(tmp_path), log_safe=lines.append,
                           _cancel=threading.Event(), _process_lock=threading.Lock(),
@@ -447,7 +447,7 @@ def test_script_output_reaches_the_terminal_while_the_script_runs(ns, tmp_path, 
             time.sleep(0.05)
         seen_while_running = "first line" in lines
     finally:
-        (tmp_path / "go").write_text("")
+        (tmp_path / "go").write_text("", encoding="utf-8")
         runner.join(timeout=15)
     assert seen_while_running
 
@@ -481,11 +481,11 @@ def test_clear_on_start_keeps_the_original_videos(ns, tmp_path, monkeypatch):
     videos, audios, jsons = _work_dirs(tmp_path)
     (videos / "lecture.mp4").write_bytes(b"recording")
     (audios / "lecture.mp3").write_bytes(b"audio")
-    (jsons / "lecture.json").write_text("{}")
+    (jsons / "lecture.json").write_text("{}", encoding="utf-8")
     (tmp_path / LEGACY_ARTIFACT).write_bytes(b"cache")
-    (tmp_path / "chunks.json").write_text("{}")
+    (tmp_path / "chunks.json").write_text("{}", encoding="utf-8")
     (tmp_path / "embedding_matrix.npy").write_bytes(b"cache")
-    (tmp_path / "embedding_matrix.meta.json").write_text("{}")
+    (tmp_path / "embedding_matrix.meta.json").write_text("{}", encoding="utf-8")
 
     app = SimpleNamespace(base_dir=str(tmp_path), videos_dir=str(videos),
                           audios_dir=str(audios), jsons_dir=str(jsons))
@@ -505,7 +505,7 @@ def test_nothing_is_cleared_without_clear_on_start(ns, tmp_path, monkeypatch):
     videos, audios, jsons = _work_dirs(tmp_path)
     (videos / "lecture.mp4").write_bytes(b"recording")
     (audios / "lecture.mp3").write_bytes(b"audio")
-    (jsons / "lecture.json").write_text("{}")
+    (jsons / "lecture.json").write_text("{}", encoding="utf-8")
 
     app = SimpleNamespace(base_dir=str(tmp_path), videos_dir=str(videos),
                           audios_dir=str(audios), jsons_dir=str(jsons))
@@ -1604,7 +1604,7 @@ def test_a_rejected_corpus_records_the_reason(ns, tmp_path):
 def test_a_missing_matrix_records_the_reason(ns, tmp_path):
     _write_corpus(tmp_path)
     (tmp_path / "embedding_matrix.meta.json").write_text(
-        json.dumps({"corpus_id": "corpus", "rows": 1, "model": "nomic-embed-text"}))
+        json.dumps({"corpus_id": "corpus", "rows": 1, "model": "nomic-embed-text"}), encoding="utf-8")
     app = _loader_app(tmp_path, ns)
 
     ns["load_embeddings"](app)
@@ -1623,7 +1623,7 @@ def test_having_no_corpus_yet_is_not_a_problem(ns, tmp_path):
 def test_a_good_load_clears_an_earlier_problem(ns, tmp_path):
     _write_corpus(tmp_path)
     (tmp_path / "embedding_matrix.meta.json").write_text(
-        json.dumps({"corpus_id": "corpus", "rows": 1, "model": "nomic-embed-text"}))
+        json.dumps({"corpus_id": "corpus", "rows": 1, "model": "nomic-embed-text"}), encoding="utf-8")
     np.save(tmp_path / "embedding_matrix.npy", np.array([[1.0, 0.0]], dtype=np.float32))
     app = _loader_app(tmp_path, ns)
 
@@ -1936,8 +1936,8 @@ def test_start_up_sweeps_the_partial_copies_an_interrupted_upload_left(ns, tmp_p
     (videos / ".lecture.mp4.partial").write_bytes(b"half")
     (videos / ".other lecture.mov.partial").write_bytes(b"half")
     (videos / "kept.mp4").write_bytes(b"whole")
-    (videos / "notes.partial").write_text("mine")
-    (videos / ".hidden").write_text("mine")
+    (videos / "notes.partial").write_text("mine", encoding="utf-8")
+    (videos / ".hidden").write_text("mine", encoding="utf-8")
     app = SimpleNamespace(videos_dir=str(videos), log=lambda text: None)
 
     ns["_remove_stale_uploads"](app)
@@ -1948,6 +1948,8 @@ def test_start_up_sweeps_the_partial_copies_an_interrupted_upload_left(ns, tmp_p
 @pytest.mark.parametrize("size, text", [
     (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KB"), (5 * 1024 ** 2, "5.0 MB"),
     (int(2.5 * 1024 ** 3), "2.5 GB"),
+    # Just under a unit boundary reads as the next unit, not as "1024.0 KB".
+    (1024 ** 2 - 1, "1.0 MB"), (1024 ** 3 - 1, "1.0 GB"),
 ])
 def test_sizes_are_shown_in_readable_units(ns, size, text):
     assert ns["_format_size"](size) == text

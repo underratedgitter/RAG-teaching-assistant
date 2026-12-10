@@ -1,4 +1,5 @@
 """Startup checks: what is reported, what it blocks, and what the scripts do about it."""
+import contextlib
 import json
 import os
 import subprocess
@@ -120,9 +121,12 @@ def test_the_defaults_match_the_ones_the_scripts_use(monkeypatch):
     import ast
     for script, names in (("dashboard.py", ("OLLAMA_URL", "EMBED_MODEL", "ANSWER_MODEL")),
                           ("preprocess_json.py", ("OLLAMA_URL", "EMBED_MODEL"))):
-        for node in ast.parse((ROOT / script).read_text()).body:
+        for node in ast.parse((ROOT / script).read_text(encoding="utf-8")).body:
             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names:
-                assert node.value.args[1].value == preflight.DEFAULTS[node.targets[0].id], script
+                call = node.value
+                while call.func.attr == "rstrip":    # OLLAMA_URL drops a trailing slash
+                    call = call.func.value
+                assert call.args[1].value == preflight.DEFAULTS[node.targets[0].id], script
 
 
 # ── ffmpeg and faster-whisper ───────────────────────────────────────────────
@@ -246,6 +250,24 @@ def test_the_hub_is_checked_at_the_configured_endpoint(monkeypatch):
     monkeypatch.setattr(preflight.socket, "create_connection", connect)
     assert preflight._hub_reachable() is True
     assert asked == [("mirror.example", 8443)]
+
+
+@pytest.mark.parametrize("endpoint, port", [
+    ("http://mirror.example", 80),
+    ("https://mirror.example", 443),
+    ("http://mirror.example:8080", 8080),
+])
+def test_a_hub_endpoint_without_a_port_is_checked_on_its_schemes_port(monkeypatch, endpoint, port):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("HF_ENDPOINT", endpoint)
+
+    def listens_only_on_the_expected_port(address, timeout=None):
+        if address != ("mirror.example", port):
+            raise OSError("connection refused")
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(preflight.socket, "create_connection", listens_only_on_the_expected_port)
+    assert preflight._hub_reachable() is True
 
 
 def test_the_dashboard_checks_include_the_weights(monkeypatch):
@@ -431,7 +453,7 @@ def test_video_to_mp3_stops_without_ffmpeg(tmp_path):
 def test_mp3_to_json_stops_without_faster_whisper(tmp_path):
     fake = tmp_path / "fake"
     fake.mkdir()
-    (fake / "faster_whisper.py").write_text("raise ImportError('simulated')\n")
+    (fake / "faster_whisper.py").write_text("raise ImportError('simulated')\n", encoding="utf-8")
     done = _run("mp3_to_json.py", tmp_path, PYTHONPATH=str(fake))
     assert done.returncode == 1
     assert "faster-whisper could not be imported" in done.stderr
@@ -500,7 +522,7 @@ def tools(tmp_path, monkeypatch):
 
     def install(name, script="exit 0"):
         path = tmp_path / name
-        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         path.chmod(0o755)
         return path
 
@@ -581,7 +603,7 @@ def test_auto_pull_pulls_each_missing_model(fake_ollama, tools, monkeypatch, tmp
 
     preflight.main()
 
-    assert (tmp_path / "pulls").read_text().split("\n")[:-1] == ["pull qwen2.5:1.5b"]
+    assert (tmp_path / "pulls").read_text(encoding="utf-8").split("\n")[:-1] == ["pull qwen2.5:1.5b"]
 
 
 def test_without_auto_pull_or_a_terminal_nothing_is_pulled(fake_ollama, tools, monkeypatch, tmp_path):
@@ -686,7 +708,7 @@ def test_the_script_runs_with_only_the_standard_library(fake_ollama, tmp_path):
     url, installed = fake_ollama
     installed += ["nomic-embed-text:latest", "qwen2.5:1.5b"]
     ffmpeg = tmp_path / "ffmpeg"
-    ffmpeg.write_text("#!/bin/sh\nexit 0\n")
+    ffmpeg.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     ffmpeg.chmod(0o755)
     blocked = (
         "import sys, runpy\n"
@@ -701,3 +723,66 @@ def test_the_script_runs_with_only_the_standard_library(fake_ollama, tmp_path):
     assert "Traceback" not in done.stderr, done.stderr
     assert "ok       model nomic-embed-text" in done.stdout
     assert "ok       model qwen2.5:1.5b" in done.stdout
+
+
+# ── malformed addresses and replies ─────────────────────────────────────────
+
+@pytest.mark.parametrize("value", [
+    "http://localhost:abc", "http://localhost:99999", "http://:11434", "http:///api",
+])
+def test_an_ollama_url_with_no_host_or_a_bad_port_is_rejected(value):
+    # A bad port passed the check and then raised ValueError in the dashboard's
+    # startup thread, which ended without warming the models.
+    [error] = preflight.check_config({"OLLAMA_URL": value})
+    assert error.startswith(f"OLLAMA_URL={value!r} must")
+
+
+def test_the_standard_library_path_refuses_a_non_http_address(monkeypatch, tmp_path):
+    # urlopen also opens file: and ftp: addresses; a model list must not be
+    # read from the local disk because OLLAMA_URL said so.
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api" / "tags").write_text(
+        json.dumps({"models": [{"name": "nomic-embed-text:latest"}]}), encoding="utf-8")
+    monkeypatch.setattr(preflight, "requests", None)
+    [problem] = preflight.check_ollama(tmp_path.as_uri(), "nomic-embed-text")
+    assert "did not return an Ollama model list" in problem.message
+
+
+def test_a_server_that_does_not_speak_http_is_reported_not_raised(monkeypatch):
+    import socket
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def garbage():
+        connection, _ = listener.accept()
+        connection.recv(4096)
+        connection.sendall(b"this is not http\r\n\r\n")
+        connection.close()
+
+    thread = threading.Thread(target=garbage, daemon=True)
+    thread.start()
+    monkeypatch.setattr(preflight, "requests", None)
+    try:
+        [problem] = preflight.check_ollama(
+            f"http://127.0.0.1:{listener.getsockname()[1]}", "nomic-embed-text")
+    finally:
+        listener.close()
+    thread.join(5)
+    assert set(problem.blocks) == {PROCESS, ASK}
+
+
+def test_a_hub_endpoint_with_a_bad_port_is_unreachable_not_an_error(monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example:abc")
+    assert preflight._hub_reachable() is False
+
+
+@pytest.mark.parametrize("script", ["dashboard.py", "preprocess_json.py"])
+def test_a_trailing_slash_on_ollama_url_does_not_double_the_request_path(monkeypatch, script):
+    # preflight accepts the slash, so the scripts must too: "//api/embed" is
+    # not a route Ollama serves.
+    from _pipeline import load
+    monkeypatch.setenv("OLLAMA_URL", "http://localhost:11434/")
+    namespace = load(script, constants={"OLLAMA_URL"}, namespace={"os": os})
+    assert namespace["OLLAMA_URL"] == "http://localhost:11434"

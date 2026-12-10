@@ -132,7 +132,7 @@ def workspace(tmp_path):
     for directory in (bin_dir, stubs, work / "videos"):
         directory.mkdir(parents=True)
     ffmpeg = bin_dir / "ffmpeg"
-    ffmpeg.write_text(FAKE_FFMPEG.format(python=sys.executable))
+    ffmpeg.write_text(FAKE_FFMPEG.format(python=sys.executable), encoding="utf-8")
     ffmpeg.chmod(ffmpeg.stat().st_mode | stat.S_IEXEC)
     (stubs / "ctranslate2.py").write_text(FAKE_CTRANSLATE2, encoding="utf-8")
     (stubs / "faster_whisper").mkdir()

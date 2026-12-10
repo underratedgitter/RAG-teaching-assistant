@@ -30,7 +30,7 @@ def load(path, functions=(), constants=(), namespace=None):
     the network.
     """
     source = ROOT / path
-    tree = ast.parse(source.read_text())
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     wanted_functions = None if functions == "all" else set(functions)
     wanted_constants = set(constants)
 

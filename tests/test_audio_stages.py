@@ -80,7 +80,7 @@ def test_non_dict_json_transcript_treated_as_corrupt(tmp_path, monkeypatch):
     jsons_dir = tmp_path / "jsons"
     jsons_dir.mkdir(exist_ok=True)
     bad_json = jsons_dir / "lecture.mp3.json"
-    bad_json.write_text("[]")
+    bad_json.write_text("[]", encoding="utf-8")
 
     already = _extract("mp3_to_json.py", "already_transcribed")
     assert already("lecture.mp3.json") is False

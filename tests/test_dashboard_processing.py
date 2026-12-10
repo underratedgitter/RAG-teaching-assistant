@@ -246,11 +246,11 @@ def test_cancel_stops_the_stage_and_its_workers_and_leaves_no_partial_files(tmp_
     app = _app(ns, tmp_path, {"hang.py": HANGING_STAGE, "next.py": "open('next-ran', 'w')\n"})
     # A finished file and an unrelated one must survive the sweep.
     (tmp_path / "audios" / "1_lecture.mp4.mp3").write_bytes(b"finished")
-    (tmp_path / "notes.partial").write_text("mine")
+    (tmp_path / "notes.partial").write_text("mine", encoding="utf-8")
 
     worker = _start(app)
     assert _wait_for(lambda: (tmp_path / "worker.pid").exists() and _showing(app, "1/3"))
-    pid = int((tmp_path / "worker.pid").read_text())
+    pid = int((tmp_path / "worker.pid").read_text(encoding="utf-8"))
 
     started = time.monotonic()
     app.cancel_processing()
@@ -297,7 +297,7 @@ def test_a_worker_still_closing_its_file_is_waited_for_before_the_sweep(tmp_path
     worker.join(timeout=15)
 
     assert not worker.is_alive()
-    assert _gone(int((tmp_path / "worker.ready").read_text()))
+    assert _gone(int((tmp_path / "worker.ready").read_text(encoding="utf-8")))
     assert not (tmp_path / "audios" / ".late.mp3.partial").exists()
 
 
@@ -335,7 +335,7 @@ def test_a_stage_that_ignores_sigterm_is_killed_after_the_grace_period(tmp_path)
 
     worker = _start(app)
     assert _wait_for(lambda: (tmp_path / "stubborn.pid").exists() and _showing(app, "1/3"))
-    pid = int((tmp_path / "stubborn.pid").read_text())
+    pid = int((tmp_path / "stubborn.pid").read_text(encoding="utf-8"))
     app.cancel_processing()
     worker.join(timeout=15)
 
@@ -437,7 +437,7 @@ def test_closing_while_processing_asks_then_stops_the_stage_and_its_workers(tmp_
 
     worker = _start(app)
     assert _wait_for(lambda: (tmp_path / "worker.pid").exists() and _showing(app, "1/3"))
-    pid = int((tmp_path / "worker.pid").read_text())
+    pid = int((tmp_path / "worker.pid").read_text(encoding="utf-8"))
     stage = app._current_process
 
     app._on_close()
@@ -461,7 +461,7 @@ def test_declining_to_close_leaves_the_run_going(tmp_path):
 
     worker = _start(app)
     assert _wait_for(lambda: (tmp_path / "worker.pid").exists() and _showing(app, "1/3"))
-    pid = int((tmp_path / "worker.pid").read_text())
+    pid = int((tmp_path / "worker.pid").read_text(encoding="utf-8"))
     stage = app._current_process
     try:
         app._on_close()
@@ -504,7 +504,7 @@ def test_closing_kills_a_stage_that_ignores_sigterm(tmp_path):
 
     worker = _start(app)
     assert _wait_for(lambda: (tmp_path / "stubborn.pid").exists() and _showing(app, "1/3"))
-    pid = int((tmp_path / "stubborn.pid").read_text())
+    pid = int((tmp_path / "stubborn.pid").read_text(encoding="utf-8"))
 
     app._on_close()
     worker.join(timeout=15)
@@ -528,3 +528,16 @@ def test_a_group_of_zombies_counts_as_gone(monkeypatch):
     monkeypatch.setattr(os, "killpg", killpg)
 
     assert ns["_wait_for_group_exit"](SimpleNamespace(pid=12345), 0.1) is True
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_stopping_a_group_of_zombies_is_not_an_error(monkeypatch, force):
+    """The same EPERM reaches the signal: it ran in a Timer and in the Tk callback."""
+    ns = _namespace()
+
+    def killpg(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", killpg)
+
+    ns["_stop_process_tree"](SimpleNamespace(pid=12345), force=force)

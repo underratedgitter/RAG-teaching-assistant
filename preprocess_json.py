@@ -18,7 +18,7 @@ preflight.require(embeddings=True)
 # the name with escapes instead of raising UnicodeEncodeError mid-run.
 sys.stdout.reconfigure(errors="backslashreplace")
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 # Batches in flight at once. Ollama serialises work internally, so a few is
 # plenty — this is about not leaving the GPU idle between requests.
@@ -133,18 +133,23 @@ def save_artifacts(df, corpus_id):
 
     try:
         matrix = np.vstack(df["embedding"].values).astype(np.float32, copy=False)
-        with open(tmp_matrix, "wb") as handle:
-            np.save(handle, matrix)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_matrix, "embedding_matrix.npy")
-
+        # Sidecar first, then matrix, then chunks. The dashboard accepts a
+        # corpus when the chunk file and the sidecar name the same id, so the
+        # sidecar must change before the matrix does: a crash after the matrix
+        # but before the sidecar would leave the old chunks and sidecar, which
+        # agree, in front of a matrix that belongs to the new corpus.
         meta = {"corpus_id": corpus_id, "rows": len(df), "model": EMBED_MODEL}
         with open(tmp_meta, "w", encoding="utf-8") as handle:
             json.dump(meta, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_meta, "embedding_matrix.meta.json")
+
+        with open(tmp_matrix, "wb") as handle:
+            np.save(handle, matrix)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_matrix, "embedding_matrix.npy")
 
         columns = [c for c in df.columns if c != "embedding"]
         chunks = [
@@ -263,8 +268,15 @@ def create_embedding(text_list, batch_size=128):
     results = [None] * len(batches)
     with ThreadPoolExecutor(max_workers=EMBED_CONCURRENCY) as pool:
         futures = {pool.submit(_embed_batch, b): i for i, b in enumerate(batches)}
-        for fut in as_completed(futures):
-            results[futures[fut]] = fut.result()   # raises if a batch failed
+        try:
+            for fut in as_completed(futures):
+                results[futures[fut]] = fut.result()   # raises if a batch failed
+        except BaseException:
+            # The file is reported as failed and nothing of it is saved, so
+            # batches that have not started are not worth sending; leaving
+            # them queued made the failure wait for every one of them.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
     return [vec for batch in results for vec in batch]
 

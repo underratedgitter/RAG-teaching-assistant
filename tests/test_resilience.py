@@ -42,7 +42,7 @@ def test_complete_transcript_is_skipped(jsons_dir):
     already = _extract("mp3_to_json.py", "already_transcribed")
     (jsons_dir / "a.mp3.json").write_text(
         json.dumps({"chunks": [{"text": "hi", "start": 0, "end": 1}]})
-    )
+    , encoding="utf-8")
     assert already("a.mp3.json") is True
 
 
@@ -53,7 +53,7 @@ def test_missing_transcript_is_not_skipped(jsons_dir):
 
 def test_empty_transcript_is_not_skipped(jsons_dir):
     already = _extract("mp3_to_json.py", "already_transcribed")
-    (jsons_dir / "a.mp3.json").write_text("")
+    (jsons_dir / "a.mp3.json").write_text("", encoding="utf-8")
     assert already("a.mp3.json") is False
 
 
@@ -61,7 +61,7 @@ def test_truncated_transcript_is_redone_and_removed(jsons_dir):
     """The regression: a half-written JSON used to look finished forever."""
     already = _extract("mp3_to_json.py", "already_transcribed")
     path = jsons_dir / "a.mp3.json"
-    path.write_text('{"chunks": [{"text": "hi", "sta')   # killed mid-write
+    path.write_text('{"chunks": [{"text": "hi", "sta', encoding="utf-8")   # killed mid-write
 
     assert already("a.mp3.json") is False, "corrupt transcript was treated as done"
     assert not path.exists(), "corrupt transcript should be deleted so it is retried"
@@ -69,7 +69,7 @@ def test_truncated_transcript_is_redone_and_removed(jsons_dir):
 
 def test_transcript_with_no_chunks_is_not_skipped(jsons_dir):
     already = _extract("mp3_to_json.py", "already_transcribed")
-    (jsons_dir / "a.mp3.json").write_text(json.dumps({"chunks": [], "text": ""}))
+    (jsons_dir / "a.mp3.json").write_text(json.dumps({"chunks": [], "text": ""}), encoding="utf-8")
     assert already("a.mp3.json") is False
 
 
@@ -139,7 +139,7 @@ def test_replaced_video_invalidates_audio_and_transcript(tmp_path, monkeypatch):
     transcript.parent.mkdir()
     video.write_bytes(b"first recording")
     audio.write_bytes(b"audio from the first recording")
-    transcript.write_text(json.dumps({"chunks": [{"text": "old"}]}))
+    transcript.write_text(json.dumps({"chunks": [{"text": "old"}]}), encoding="utf-8")
 
     h["_write_source_sidecar"](str(audio), str(video))
     assert h["_audio_is_current"](str(audio), str(video)) is True
@@ -254,7 +254,7 @@ def test_remove_transcript_only_removes_the_replaced_sources_transcript(tmp_path
     mp4_partial = jsons / ".1_lecture.mp4.mp3.json.partial"
     mov_partial = jsons / ".2_lecture.mov.mp3.json.partial"
     for path in (mp4, mov, mp4_partial, mov_partial):
-        path.write_text("{}")
+        path.write_text("{}", encoding="utf-8")
 
     h["_remove_transcript"]("1_lecture.mp4.mp3")
 
@@ -268,7 +268,7 @@ def test_ambiguous_legacy_corpus_is_preserved_outside_active_inputs(tmp_path, mo
     audio.write_bytes(b'old audio')
     (tmp_path / 'jsons').mkdir()
     transcript = tmp_path / 'jsons' / '7_lecture.mp3.json'
-    transcript.write_text('{"chunks": [{"text": "old"}]}')
+    transcript.write_text('{"chunks": [{"text": "old"}]}', encoding="utf-8")
     h['_quarantine_ambiguous_audio'](['lecture.mp4', 'lecture.mov'], {audio.name})
     assert not audio.exists() and not transcript.exists()
     backup = list((tmp_path / 'audios' / '.ambiguous').iterdir())[0]
@@ -350,11 +350,66 @@ def test_artifacts_record_a_matching_corpus_id(tmp_path, monkeypatch):
     assert not Path("embeddings.joblib").exists()
 
     assert np.load("embedding_matrix.npy").shape == (2, 2)
-    assert json.loads(Path("embedding_matrix.meta.json").read_text()) == {
+    assert json.loads(Path("embedding_matrix.meta.json").read_text(encoding="utf-8")) == {
         "corpus_id": corpus_id,
         "rows": 2,
         "model": "nomic-embed-text",
     }
+
+
+@pytest.mark.parametrize(
+    "crash_replacing", ["embedding_matrix.npy", "embedding_matrix.meta.json", "chunks.json"]
+)
+def test_a_crash_between_artifact_writes_never_pairs_chunks_with_a_foreign_matrix(
+    tmp_path, monkeypatch, crash_replacing
+):
+    """The dashboard accepts a corpus when the chunk file and the sidecar agree.
+
+    Replacing the matrix before the sidecar left a window where the new matrix
+    sat beside the old sidecar and the old chunks: they agreed, the row counts
+    matched, and every answer pointed at the wrong chunk.
+    """
+    monkeypatch.chdir(tmp_path)
+    import numpy as np
+    import pandas as pd
+
+    monkeypatch.setenv("EMBED_MODEL", "nomic-embed-text")
+    ns = load(
+        "preprocess_json.py",
+        functions=["cache_key", "save_artifacts", "_plain"],
+        constants={"EMBED_MODEL", "DOCUMENT_PREFIX", "CACHE_DIR"},
+        namespace={"os": os, "json": json, "hashlib": hashlib, "np": np, "pd": pd},
+    )
+
+    def frame(vectors, texts):
+        return pd.DataFrame.from_records([
+            {"number": "1", "title": "L", "start": 0.0, "end": 1.0, "text": text,
+             "chunk_id": i, "embedding": np.array(vector, dtype=np.float32)}
+            for i, (vector, text) in enumerate(zip(vectors, texts))
+        ])
+
+    old_vectors = [[1.0, 0.0], [0.0, 1.0]]
+    new_vectors = [[0.0, 1.0], [1.0, 0.0]]
+    old_id, new_id = ns["cache_key"](["a", "b"]), ns["cache_key"](["c", "d"])
+    ns["save_artifacts"](frame(old_vectors, ["a", "b"]), old_id)
+
+    real_replace = os.replace
+
+    def crashing_replace(source, target, *args, **kwargs):
+        if os.path.basename(target) == crash_replacing:
+            raise OSError("power cut")
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", crashing_replace)
+    with pytest.raises(OSError, match="power cut"):
+        ns["save_artifacts"](frame(new_vectors, ["c", "d"]), new_id)
+
+    chunks_id = json.loads(Path("chunks.json").read_text(encoding="utf-8"))["corpus_id"]
+    meta_id = json.loads(
+        Path("embedding_matrix.meta.json").read_text(encoding="utf-8"))["corpus_id"]
+    if chunks_id == meta_id:      # what the dashboard would load
+        expected = {old_id: old_vectors, new_id: new_vectors}[chunks_id]
+        assert np.load("embedding_matrix.npy").tolist() == expected
 
 
 def test_matrix_from_another_corpus_is_rejected():
@@ -378,14 +433,14 @@ def test_matrix_from_another_corpus_is_rejected():
     "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py"]
 )
 def test_script_compiles(script):
-    src = (ROOT / script).read_text()
+    src = (ROOT / script).read_text(encoding="utf-8")
     compile(src, script, "exec")
 
 
 def test_atomic_writes_are_used_everywhere_output_is_produced():
     """Every producer writes to a temp path and renames."""
     for script in ("video_to_mp3.py", "mp3_to_json.py"):
-        src = (ROOT / script).read_text()
+        src = (ROOT / script).read_text(encoding="utf-8")
         assert "os.replace(" in src, f"{script} should rename atomically"
         assert ".partial" in src, f"{script} should stage output in a temp file"
 
@@ -398,7 +453,7 @@ def test_open_folder_does_not_use_windows_only_api():
     Regression: the Open Folder button called it unconditionally and raised
     AttributeError on any non-Windows machine.
     """
-    src = (ROOT / "dashboard.py").read_text()
+    src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
     lines = src.splitlines()
     calls = [n for n, line in enumerate(lines, 1)
              if re.search(r"os\.startfile\s*\(", line)]
@@ -412,7 +467,7 @@ def test_open_folder_does_not_use_windows_only_api():
 
 def test_gpu_offload_is_not_assumed_on_intel_mac():
     """num_gpu must not be sent where no GPU offload exists."""
-    src = (ROOT / "dashboard.py").read_text()
+    src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
     assert '"num_gpu": 99' not in src.replace('GENERATION_OPTIONS["num_gpu"] = 99', ""), \
         "num_gpu should be conditional, not inlined in the request"
     assert "_has_gpu_offload" in src
@@ -681,7 +736,7 @@ def test_a_module_level_directory_read_follows_its_creation(script):
     Module-level code has to create a directory before it lists one, or the
     script dies on a clean checkout.
     """
-    tree = ast.parse((ROOT / script).read_text())
+    tree = ast.parse((ROOT / script).read_text(encoding="utf-8"))
     created = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -704,23 +759,23 @@ def test_a_module_level_directory_read_follows_its_creation(script):
 
 def test_greedy_decoding_is_the_default():
     """beam_size=5 is faster-whisper's default and several times slower."""
-    src = (ROOT / "mp3_to_json.py").read_text()
+    src = (ROOT / "mp3_to_json.py").read_text(encoding="utf-8")
     assert 'os.environ.get("WHISPER_BEAM_SIZE", "1")' in src
 
 
 def test_compute_type_matches_the_device():
     """float16 is a GPU feature; int8 is what makes the CPU path usable."""
-    src = (ROOT / "mp3_to_json.py").read_text()
+    src = (ROOT / "mp3_to_json.py").read_text(encoding="utf-8")
     assert '"float16" if device == "cuda" else "int8"' in src
 
 
 def test_torch_is_no_longer_a_dependency():
     """Transcription runs on CTranslate2; nothing else in the repo needs torch."""
     reqs = [ln.split("#")[0].strip()
-            for ln in (ROOT / "requirements.txt").read_text().splitlines()]
+            for ln in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert not any(ln.startswith("torch") for ln in reqs if ln)
     for script in ("mp3_to_json.py", "preprocess_json.py", "dashboard.py"):
-        assert "import torch" not in (ROOT / script).read_text()
+        assert "import torch" not in (ROOT / script).read_text(encoding="utf-8")
 
 
 def test_only_audio_without_a_video_is_orphaned(tmp_path, monkeypatch):

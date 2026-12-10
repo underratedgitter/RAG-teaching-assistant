@@ -61,7 +61,7 @@ OLLAMA_START_WAIT_S = 30
 # model on a slow machine can need longer than the default.
 OLLAMA_TIMEOUT = int(os.environ.get("OLLAMA_TIMEOUT", "120"))
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 ANSWER_MODEL = os.environ.get("ANSWER_MODEL", "qwen2.5:1.5b")
 
@@ -176,8 +176,8 @@ def _stop_process_tree(process, force=False):
         return
     try:
         os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        pass        # gone; macOS answers EPERM for a group of unreaped zombies
 
 
 def _wait_for_group_exit(process, timeout):
@@ -269,7 +269,7 @@ def _format_size(size):
         return f"{size} B"
     value = size / 1024
     for unit in ("KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
+        if round(value, 1) < 1024 or unit == "GB":
             return f"{value:.1f} {unit}"
         value /= 1024
 
@@ -917,7 +917,14 @@ class RAGDashboard:
         m = np.ascontiguousarray(self.embedding_matrix, dtype=np.float32)
         if not m.flags.writeable:
             m = m.copy()
+        # A NaN or infinite row sorts above every real score, so it would take
+        # a top-k slot from a genuine match. Zero scores it as unrelated.
+        # The norms are non-finite exactly when a row is, and are already
+        # computed, so no corpus-sized temporary is needed to find them.
         norms = np.sqrt(np.einsum("ij,ij->i", m, m))
+        unusable = ~np.isfinite(norms)
+        m[unusable] = 0.0
+        norms[unusable] = 1.0
         norms[norms == 0] = 1.0          # a zero vector would divide by zero
         m /= norms[:, None]
         self.embedding_matrix = m

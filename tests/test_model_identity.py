@@ -26,7 +26,7 @@ _METHODS = {"load_embeddings", "_prepare_matrix"}
 def _namespace(monkeypatch, embed_model="current"):
     """Exec the loader and the constants it reads into a stub namespace."""
     path = ROOT / "dashboard.py"
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     body = []
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -121,6 +121,21 @@ def test_prepare_matrix_normalises_loaded_matrix(monkeypatch, tmp_path):
     assert app.embedding_matrix is not None
     np.testing.assert_allclose(app.embedding_matrix[0], [0.6, 0.8], atol=1e-6)
     assert np.isclose(np.linalg.norm(app.embedding_matrix[0]), 1.0)
+
+
+def test_a_non_finite_row_cannot_outrank_real_chunks(monkeypatch, tmp_path):
+    # NaN sorts above every number, so a NaN row was always picked as a top-k
+    # candidate and displaced a real match.
+    ns = _namespace(monkeypatch)
+    _write_chunks(tmp_path)
+    _write_matrix(tmp_path, matrix=np.array([[np.nan, 1.0], [0.0, 1.0]], dtype=np.float32))
+    app = _app(ns, tmp_path)
+
+    ns["load_embeddings"](app)
+
+    assert app.embedding_matrix is not None
+    assert np.isfinite(app.embedding_matrix).all()
+    np.testing.assert_allclose(app.embedding_matrix[1], [0.0, 1.0])
 
 
 # ── a corpus that is not ours is refused ────────────────────────────────────

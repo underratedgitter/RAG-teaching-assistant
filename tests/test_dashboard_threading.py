@@ -65,7 +65,7 @@ _CONSTANTS = {
 
 
 def _class_methods():
-    tree = ast.parse(DASHBOARD.read_text())
+    tree = ast.parse(DASHBOARD.read_text(encoding="utf-8"))
     cls = next(node for node in tree.body
                if isinstance(node, ast.ClassDef) and node.name == "RAGDashboard")
     return tree, [child for child in cls.body if isinstance(child, ast.FunctionDef)]
