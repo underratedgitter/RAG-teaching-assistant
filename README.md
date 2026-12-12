@@ -210,6 +210,20 @@ python preprocess_json.py    # chunk and embed
 python dashboard.py          # ask questions
 ```
 
+The same code is a package, with no user interface in it, for other programs to call. The stages work in the current directory and return the exit code described above; answering takes a loaded index and a requests session:
+
+```python
+import requests
+from rag_assistant import ingest, transcribe, index, answer
+
+ingest.run(); transcribe.run(); index.run()          # videos/ -> audios/ -> jsons/ -> the index
+found = answer.load_index(".")                       # None until a library has been indexed
+reply = answer.ask(found, "What is a pointer?", requests.Session())
+print(reply.text, reply.sources_line)                # raises answer.AnswerError, with a readable message
+```
+
+Importing these modules reads the settings from the environment, so check them first with `rag_assistant.preflight.check_config()`, as the scripts do.
+
 Every stage is resumable. Each skips work it has already done, so adding a
 lecture later does not re-process the library — and output is written to a
 temporary file and renamed into place, so an interrupted run leaves no
@@ -228,11 +242,19 @@ The trade is quality: `qwen2.5:1.5b` is a small model, and answers are correspon
 ## Layout
 
 ```
-video_to_mp3.py       ffmpeg extraction, thread-pooled, resumable, atomic
-mp3_to_json.py        faster-whisper transcription with timestamps, model ladder
-preprocess_json.py    segment merging, batched embeddings, retry logic
-dashboard.py          Tkinter UI, cancel and progress, dot-product retrieval, prompt assembly
-preflight.py          startup checks, settings validation, readable Ollama errors, the `python preflight.py` check
+rag_assistant/ingest.py      ffmpeg extraction, thread-pooled, resumable, atomic
+rag_assistant/transcribe.py  faster-whisper transcription with timestamps, model ladder
+rag_assistant/index.py       segment merging, batched embeddings, retry logic
+rag_assistant/answer.py      loading the index, dot-product retrieval, prompt assembly, the answer
+rag_assistant/config.py      the Ollama and model settings every stage shares
+rag_assistant/preflight.py   startup checks, settings validation, readable Ollama errors
+rag_assistant/media.py       the one list of video extensions
+video_to_mp3.py       `python video_to_mp3.py`: runs the ingest stage (the launchers and dashboard call these)
+mp3_to_json.py        `python mp3_to_json.py`: runs the transcribe stage
+preprocess_json.py    `python preprocess_json.py`: runs the index stage
+dashboard.py          Tkinter UI (lite mode): buttons, cancel and progress; asks via rag_assistant.answer
+preflight.py          `python preflight.py`, the check the launchers run (same module as rag_assistant.preflight)
+media.py              the old import name for rag_assistant.media
 scripts/start.sh      one-command launcher: .venv, requirements, preflight, dashboard
 scripts/start.ps1     the same launcher for Windows PowerShell
 start.command         macOS double-click wrapper for scripts/start.sh
