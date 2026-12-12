@@ -22,18 +22,17 @@ Running it again is quick: dependencies are reinstalled only when `requirements.
 
 **Your first five minutes.** The window tells you the next step as it opens. With nothing in the library: click **Upload Videos**, choose one or more recordings, then **Process Videos** (the first run downloads the Whisper weights and transcribes, so it is slow once). When the status bar shows chunks indexed, type a question and click **Ask**. Next launch it opens straight to Ask.
 
-The launcher needs bash, so on Windows use PowerShell instead (Python 3.11–3.14 from python.org includes Tk; [ffmpeg](https://ffmpeg.org/) and [Ollama](https://ollama.com/download) installed first):
+On Windows, double-click `start.bat` or run the PowerShell twin of the launcher, which makes the same checks (Python 3.11–3.14 from python.org includes Tk; [ffmpeg](https://ffmpeg.org/) and [Ollama](https://ollama.com/download) installed first):
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python preflight.py      # prints the exact fix for anything missing
-.venv\Scripts\python dashboard.py
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 ```
 
 The launcher needs Python 3.11–3.14 with Tk and stops with the package to install if Tk is missing (`brew install python-tk`, `sudo apt install python3-tk`). Intel Macs have no `onnxruntime` wheel for Python 3.14, so use 3.11–3.13 there; with uv installed the launcher fetches a suitable Python itself.
 
-For CI or a headless smoke test, `RAG_NO_GUI=1 ./scripts/start.sh` does the same setup and checks, confirms `dashboard.py` imports, and exits without opening the window.
+The last line the checks print is a summary, `Ready: everything checked is in place.` or `Missing: ffmpeg, model qwen2.5:1.5b. The fixes are listed above.`, so the result is visible before the window opens.
+
+For CI or a headless smoke test, `RAG_NO_GUI=1 ./scripts/start.sh` (on Windows, `$env:RAG_NO_GUI = '1'` then `scripts\start.ps1`) does the same setup and checks, confirms `dashboard.py` imports, and exits without opening the window.
 
 ---
 
@@ -158,7 +157,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `SIMILARITY_THRESHOLD` | `0.3` | number, -1 to 1 | cosine similarity below which a chunk is treated as unrelated |
 | `TOP_K` | `8` | whole number, 1-100 | chunks passed to the model as context |
 | `FALLBACK_K` | `3` | whole number, 1-100 | chunks used when nothing clears the threshold |
-| `RAG_NO_GUI` | unset | `0`, `1` | `1` makes `scripts/start.sh` set up and check everything, then exit without opening the window |
+| `RAG_NO_GUI` | unset | `0`, `1` | `1` makes `scripts/start.sh` (or `start.ps1`) set up and check everything, then exit without opening the window |
 | `RAG_AUTO_PULL` | unset | `0`, `1` | `1` lets `preflight.py` (and so the launcher) pull missing Ollama models without asking |
 | `CLEAR_ON_START` | unset | `0`, `1` | `1` wipes the derived work (audio, transcripts, embeddings) on launch, for a clean demo; `videos/` is kept |
 
@@ -235,7 +234,9 @@ preprocess_json.py    segment merging, batched embeddings, retry logic
 dashboard.py          Tkinter UI, cancel and progress, dot-product retrieval, prompt assembly
 preflight.py          startup checks, settings validation, readable Ollama errors, the `python preflight.py` check
 scripts/start.sh      one-command launcher: .venv, requirements, preflight, dashboard
+scripts/start.ps1     the same launcher for Windows PowerShell
 start.command         macOS double-click wrapper for scripts/start.sh
+start.bat             Windows double-click wrapper for scripts/start.ps1
 Makefile              make start / make check
 tests/                pipeline, dashboard, audio and crash-safety tests
 tests/_pipeline.py    shared loader compiling script definitions in isolation
