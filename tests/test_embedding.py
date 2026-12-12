@@ -31,7 +31,7 @@ def load_module(monkeypatch, model="nomic-embed-text"):
     return load(
         "preprocess_json.py",
         functions={
-            "cache_key", "load_cached", "save_cached", "_vectors", "_embed_batch",
+            "cache_key", "_matrix", "load_cached", "save_cached", "_vectors", "_embed_batch",
             "create_embedding", "_make_session",
         },
         constants={
@@ -105,6 +105,26 @@ def test_concatenation_cannot_collide(monkeypatch):
 
 
 # ── cache round-trip ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("vectors", [[[float("nan")]], [[float("inf")]], [[]], [[1], [1, 2]], [1]])
+def test_invalid_vectors_cannot_enter_or_survive_the_cache(tmp_path, monkeypatch, vectors):
+    monkeypatch.chdir(tmp_path)
+    m = load_module(monkeypatch)
+    texts = ["text"] * len(vectors)
+
+    class Reply:
+        def json(self):
+            return {"embeddings": vectors}
+
+    with pytest.raises(ValueError):
+        m["_vectors"](Reply(), texts)
+    m["save_cached"]("f.json", texts, vectors)
+    path = tmp_path / ".embed_cache" / "f.json.npz"
+    assert not path.exists()
+    if len(vectors) == 1:
+        np.savez(path, key=m["cache_key"](texts), embeddings=np.asarray(vectors))
+        assert m["load_cached"]("f.json", texts) is None
+
 
 def test_cache_round_trip(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

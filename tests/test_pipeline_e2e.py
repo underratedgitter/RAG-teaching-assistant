@@ -343,6 +343,26 @@ def test_a_deleted_lecture_leaves_the_index(workspace):
     assert sorted(p.name for p in (root / ".embed_cache").iterdir()) == ["2_keep.mp4.mp3.json.npz"]
 
 
+def test_cached_vector_with_wrong_width_is_recomputed(workspace):
+    jsons = workspace.root / "jsons"
+    jsons.mkdir()
+    for number in range(2):
+        (jsons / f"{number}_lecture.mp4.mp3.json").write_text(json.dumps({"chunks": [
+            {"number": str(number), "title": "lecture", "start": 0.0, "end": 5.0, "text": "some words"},
+        ]}), encoding="utf-8")
+    assert _run(workspace, "preprocess_json.py").returncode == 0
+    cache = workspace.root / ".embed_cache" / "1_lecture.mp4.mp3.json.npz"
+    with np.load(cache) as blob:
+        key, vectors = blob["key"], blob["embeddings"]
+    np.savez(cache, key=key, embeddings=vectors[:, :-1])
+
+    rerun = _run(workspace, "preprocess_json.py")
+
+    assert rerun.returncode == 0, rerun.stdout
+    with np.load(cache) as blob:
+        np.testing.assert_array_equal(blob["embeddings"], vectors)
+
+
 def test_embedding_stops_after_the_first_unreachable_file(workspace):
     """With Ollama gone, every later file would wait out the same refusal."""
     jsons = workspace.root / "jsons"
