@@ -1300,9 +1300,11 @@ class RAGDashboard:
             self.response_text.insert("1.0", "Cannot answer yet:\n" + preflight.format_problems(missing))
             return
         if self.df is None:
-            message = "Process videos first!"
+            message = _next_step_hint(self.videos_dir, 0)
             if self._index_problem:
                 message += f"\n\nThe saved index was not loaded: {self._index_problem}."
+            self.response_text.delete("1.0", "end")
+            self.response_text.insert("1.0", message)
             messagebox.showwarning("No Data", message)
             return
 
