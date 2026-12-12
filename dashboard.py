@@ -270,6 +270,21 @@ def _local_ollama_host(url):
     return f"{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
 
 
+def _next_step_hint(videos_dir, chunks):
+    """The opening message: what to do next, given what is already in the library."""
+    if chunks:
+        return "Ready. Type a question below and click Ask."
+    try:
+        videos = sum(1 for name in os.listdir(videos_dir) if is_video(name))
+    except OSError:
+        videos = 0
+    if videos:
+        return (f"{videos} video{'' if videos == 1 else 's'} found. "
+                "Click 'Process Videos' to transcribe and index them; the first run takes a while.")
+    return ("Welcome. Click 'Upload Videos' to add lecture recordings "
+            "(or copy them into the videos folder), then click 'Process Videos'.")
+
+
 def _format_size(size):
     """A byte count in the unit a person reads: 1.0 KB, 2.5 GB."""
     if size < 1024:
@@ -621,7 +636,7 @@ class RAGDashboard:
         self.terminal.config(yscrollcommand=scrollbar.set)
 
         self.update_status()
-        self.log("Ready. Upload videos and click 'Process Videos' to start.")
+        self.log(_next_step_hint(self.videos_dir, len(self.df) if self.df is not None else 0))
 
     def open_videos_folder(self):
         """Reveal the videos folder in the system file manager.

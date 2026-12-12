@@ -5,7 +5,6 @@ fail the way a Python without Tk or without network access fails, so the
 launcher's messages are tested without breaking this machine's Python.
 """
 import hashlib
-import os
 import shutil
 import stat
 import subprocess
