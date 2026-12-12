@@ -67,6 +67,21 @@ def test_missing_tk_stops_before_the_window_with_the_package_to_install(tmp_path
     assert "python3-tk" in result.stderr
 
 
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize("has_venv, expected", [(False, "python3 preflight.py"), (True, ".venv/bin/python preflight.py")])
+def test_make_check_runs_before_the_venv_exists(tmp_path, has_venv, expected):
+    """make check used to fail with 'No such file' on a fresh clone."""
+    shutil.copy(START.parents[1] / "Makefile", tmp_path / "Makefile")
+    if has_venv:
+        python = tmp_path / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\n", encoding="utf-8")
+        python.chmod(python.stat().st_mode | stat.S_IXUSR)
+    result = subprocess.run(["make", "-n", "check"], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
 def test_failed_install_mentions_the_network(tmp_path):
     if shutil.which("uv", path="/usr/bin:/bin"):
         pytest.skip("uv in a system directory takes the uv install path")
