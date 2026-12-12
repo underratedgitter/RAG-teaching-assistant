@@ -602,6 +602,11 @@ def _run_transcription(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_faster_whisper)
     monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_utils)
     _StubWhisperModel.instances = []
+    # The stage module binds faster-whisper when it is imported, so it has to be
+    # imported afresh to see the stub.
+    import rag_assistant
+    monkeypatch.delitem(sys.modules, "rag_assistant.transcribe", raising=False)
+    monkeypatch.delattr(rag_assistant, "transcribe", raising=False)
 
     try:
         # run_name matters: with the default "<run_path>", a script that ever

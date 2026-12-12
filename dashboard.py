@@ -43,7 +43,7 @@ def _abort_on_bad_settings():
 _abort_on_bad_settings()
 
 # Only now: these modules parse the same settings when they are imported.
-from rag_assistant.answer import AnswerError, CONTEXT_STEP, Index, IndexRejected, ask, load_index, new_session
+from rag_assistant.answer import CONTEXT_STEP, Index, IndexRejected, ask, load_index, new_session
 from rag_assistant.config import ANSWER_MODEL, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE
 
 # Seconds to wait for an Ollama the dashboard started to begin answering.
@@ -913,7 +913,7 @@ class RAGDashboard:
             response = f"{result.text}\n\n{result.sources_line}"
             self.log_safe("Done!")
             self._ui_queue.put(lambda: self._show_response(response))
-        except AnswerError as e:
+        except Exception as e:
             # Bind the message now: Python unbinds `e` when the except block
             # ends, before Tk runs the callback. Whatever went wrong is shown
             # in the answer area, never raised, so the window stays usable.

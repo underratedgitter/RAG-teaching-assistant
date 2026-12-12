@@ -15,7 +15,7 @@ import requests
 
 import media
 import preflight
-from rag_assistant import answer, index
+from rag_assistant import answer, index, ingest, transcribe
 
 ROOT = Path(__file__).parent.parent
 
@@ -196,6 +196,32 @@ def test_ask_names_the_answer_model_when_generation_fails(settings, monkeypatch)
 
 
 # ── the pipeline stages return their exit codes ─────────────────────────────
+
+def test_converting_an_empty_library_succeeds(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    assert ingest.run() == 0
+
+
+def test_transcribing_without_faster_whisper_says_so_instead_of_blaming_the_network(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(transcribe, "WhisperModel", None)
+
+    assert transcribe.run() == 1
+    assert "faster-whisper is not installed" in capsys.readouterr().out
+
+
+def test_a_script_exits_with_its_stage_code_only_when_it_is_not_zero(monkeypatch):
+    monkeypatch.setattr(index, "run", lambda: 2)
+    with pytest.raises(SystemExit) as stopped:
+        index.main()
+    assert stopped.value.code == 2
+
+    monkeypatch.setattr(index, "run", lambda: 0)
+    index.main()
+
 
 def test_indexing_nothing_reports_failure_without_exiting(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)

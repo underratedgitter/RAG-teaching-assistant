@@ -272,6 +272,9 @@ def transcribe_with_fallback(path, use_vad=None):
 def run():
     """Transcribe the mp3s in audios/ into jsons/ and return the exit code."""
     global model
+    if WhisperModel is None:
+        print("[ERROR] faster-whisper is not installed. Install it with: pip install -r requirements.txt")
+        return 1
     os.makedirs("audios", exist_ok=True)
     os.makedirs("jsons", exist_ok=True)
     print(f"Using: {device.upper()}")
