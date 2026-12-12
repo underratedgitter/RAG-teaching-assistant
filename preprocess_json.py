@@ -31,10 +31,15 @@ PARTIAL_FAILURE = 2
 
 CACHE_DIR = ".embed_cache"
 
-# nomic-embed-text is trained with task prefixes: a document has to be
-# embedded as "search_document: <text>" (and a query as "search_query: <text>")
-# or the vectors are ranked badly. Other embedding models take the raw text.
-DOCUMENT_PREFIX = "search_document: " if EMBED_MODEL.startswith("nomic-embed-text") else ""
+# nomic-embed-text and EmbeddingGemma (1 and 2) are trained with task
+# prefixes: a document has to be embedded as "search_document: <text>" or
+# "title: none | text: <text>" (dashboard.py adds the query prefix) or the
+# vectors are ranked badly. Other embedding models take the raw text.
+DOCUMENT_PREFIX = (
+    "search_document: " if EMBED_MODEL.startswith("nomic-embed-text")
+    else "title: none | text: " if EMBED_MODEL.startswith("embeddinggemma")
+    else ""
+)
 
 
 def cache_key(texts):

@@ -179,6 +179,14 @@ def test_nomic_models_get_the_document_prefix(monkeypatch, model):
     assert m["DOCUMENT_PREFIX"] == "search_document: "
 
 
+@pytest.mark.parametrize(
+    "model", ["embeddinggemma", "embeddinggemma:300m", "embeddinggemma-2:270m-q8_0-text"]
+)
+def test_embeddinggemma_models_get_the_document_prefix(monkeypatch, model):
+    m = load_module(monkeypatch, model=model)
+    assert m["DOCUMENT_PREFIX"] == "title: none | text: "
+
+
 def test_other_models_take_raw_text(monkeypatch):
     m = load_module(monkeypatch, model="mxbai-embed-large")
     assert m["DOCUMENT_PREFIX"] == ""

@@ -65,13 +65,20 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 ANSWER_MODEL = os.environ.get("ANSWER_MODEL", "qwen2.5:1.5b")
 
-# nomic-embed-text is trained with task prefixes: documents are embedded as
-# "search_document: <text>" and queries as "search_query: <text>". Other
+# nomic-embed-text and EmbeddingGemma (1 and 2) are trained with task
+# prefixes, and rank badly without them; Ollama does not add them. Other
 # embedding models take the raw text. DOCUMENT_PREFIX must be the prefix
 # preprocess_json.py used, which is why load_embeddings compares it.
-_USES_TASK_PREFIX = EMBED_MODEL.startswith("nomic-embed-text")
-DOCUMENT_PREFIX = "search_document: " if _USES_TASK_PREFIX else ""
-QUERY_PREFIX = "search_query: " if _USES_TASK_PREFIX else ""
+DOCUMENT_PREFIX = (
+    "search_document: " if EMBED_MODEL.startswith("nomic-embed-text")
+    else "title: none | text: " if EMBED_MODEL.startswith("embeddinggemma")
+    else ""
+)
+QUERY_PREFIX = (
+    "search_query: " if EMBED_MODEL.startswith("nomic-embed-text")
+    else "task: search result | query: " if EMBED_MODEL.startswith("embeddinggemma")
+    else ""
+)
 
 # Exit code a pipeline script uses when some inputs failed but the rest were
 # processed: the run continues with what succeeded instead of stopping.
