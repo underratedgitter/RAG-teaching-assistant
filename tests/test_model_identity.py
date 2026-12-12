@@ -15,10 +15,11 @@ from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 ROOT = Path(__file__).parents[1]
 
-_CONSTANTS = {"EMBED_MODEL", "_USES_TASK_PREFIX", "DOCUMENT_PREFIX", "QUERY_PREFIX"}
+_CONSTANTS = {"EMBED_MODEL", "DOCUMENT_PREFIX", "QUERY_PREFIX"}
 _FUNCTIONS = {"_matrix_matches_dataframe"}
 _METHODS = {"load_embeddings", "_prepare_matrix"}
 
@@ -136,6 +137,21 @@ def test_a_non_finite_row_cannot_outrank_real_chunks(monkeypatch, tmp_path):
     assert app.embedding_matrix is not None
     assert np.isfinite(app.embedding_matrix).all()
     np.testing.assert_allclose(app.embedding_matrix[1], [0.0, 1.0])
+
+
+# ── task prefixes match the embedding model ─────────────────────────────────
+
+@pytest.mark.parametrize("model, document, query", [
+    ("nomic-embed-text", "search_document: ", "search_query: "),
+    ("embeddinggemma-2:270m-q8_0-text", "title: none | text: ", "task: search result | query: "),
+    ("embeddinggemma:300m", "title: none | text: ", "task: search result | query: "),
+    ("mxbai-embed-large", "", ""),
+])
+def test_the_prefixes_follow_the_embedding_model(monkeypatch, model, document, query):
+    ns = _namespace(monkeypatch, embed_model=model)
+
+    assert ns["DOCUMENT_PREFIX"] == document
+    assert ns["QUERY_PREFIX"] == query
 
 
 # ── a corpus that is not ours is refused ────────────────────────────────────

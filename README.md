@@ -73,8 +73,9 @@ deleted; the first **Process Videos** run after upgrading re-embeds the whole
 library in the new format (audio and transcripts are reused).
 
 `nomic-embed-text` expects task prefixes, so chunks are embedded as
-`search_document: …` and questions as `search_query: …`. Other embedding
-models get the raw text.
+`search_document: …` and questions as `search_query: …`. EmbeddingGemma
+(`embeddinggemma`, `embeddinggemma-2`) gets its own: `title: none | text: …`
+and `task: search result | query: …`. Other embedding models get the raw text.
 
 **4. `dashboard.py`** — a Tkinter interface. Your question is embedded, compared against every chunk by cosine similarity, and the top 8 above a 0.3 threshold are passed to `qwen2.5:1.5b` as context. If nothing clears the threshold it falls back to the best 3, and the model is told those scored as unrelated and to say the lectures do not cover the question unless an excerpt clearly answers it. Each answer ends with a "Sources:" line naming the lecture and M:SS–M:SS range of the best 3 chunks it was given, built from the retrieval results rather than from the model's text; after a fallback the same line is headed "Closest passages (low relevance):" instead, because those chunks are not what the answer rests on. The terminal shows the similarity scores of the chunks each answer used, which is what to look at when tuning `SIMILARITY_THRESHOLD`. Ollama silently drops the start of a prompt that overflows its context window, so each request sets `num_ctx` from the estimated prompt size plus `NUM_PREDICT` (rounded up to a multiple of 4096), excerpts are capped to a budget that keeps the whole request within 8192 tokens (lowest-ranked first to go, and the Sources line names only what was sent), and the best excerpt is placed last, next to the question. Instructions go in the system prompt, and the excerpts and the question are wrapped in per-request tags and treated as data, so text inside a lecture cannot pose as an instruction.
 

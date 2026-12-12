@@ -205,7 +205,7 @@ def _progress(output):
 def _dashboard_loader(workspace):
     """The dashboard's real loader and matrix preparation, without Tk."""
     tree = ast.parse((ROOT / "dashboard.py").read_text(encoding="utf-8"))
-    wanted = {"EMBED_MODEL", "_USES_TASK_PREFIX", "DOCUMENT_PREFIX"}
+    wanted = {"EMBED_MODEL", "DOCUMENT_PREFIX"}
     body = [
         node for node in tree.body
         if (isinstance(node, ast.Assign)
