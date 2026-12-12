@@ -7,20 +7,16 @@ the checks do not depend on how fast the machine is.
 """
 import ast
 import json
-import os
 import queue
-import re
-import secrets
 import time
 import tracemalloc
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
-import requests
 
 import preflight
+from _pipeline import answer_stage
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
 
@@ -28,37 +24,15 @@ ROWS = 50_000
 DIM = 256            # smaller than nomic-embed-text's 768 to keep the suite light
 NEEDLE = 12_345
 
-_CONSTANTS = {
-    "TOP_K", "SIMILARITY_THRESHOLD", "FALLBACK_K", "OLLAMA_URL", "EMBED_MODEL",
-    "ANSWER_MODEL", "OLLAMA_TIMEOUT", "DOCUMENT_PREFIX", "QUERY_PREFIX",
-    "SYSTEM_PROMPT", "LOW_RELEVANCE_NOTE", "GENERATION_OPTIONS", "NUM_PREDICT", "CHARS_PER_TOKEN", "CONTEXT_STEP",
-    "EXCERPT_TAG_TOKENS", "MAX_CONTEXT_TOKENS", "PROMPT_OVERHEAD_TOKENS", "_TAG_RE",
-}
-_FUNCTIONS = {
-    "_matrix_matches_dataframe", "_clean_field", "_neutralise_tags", "_time_parts",
-    "build_prompt", "format_sources", "merge_adjacent_rows", "_estimate_tokens", "_excerpt_tokens", "_excerpt_budget",
-    "_fit_rows", "_num_ctx",
-}
-_METHODS = {"load_embeddings", "_prepare_matrix", "_answer"}
+_METHODS = {"load_embeddings", "_answer"}
 
 
 def _namespace(monkeypatch):
     tree = ast.parse(DASHBOARD.read_text(encoding="utf-8"))
-    body = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", None) in _CONSTANTS for t in node.targets
-        ):
-            body.append(node)
-        elif isinstance(node, ast.FunctionDef) and node.name in _FUNCTIONS:
-            body.append(node)
-        elif isinstance(node, ast.ClassDef) and node.name == "RAGDashboard":
-            body.extend(c for c in node.body
-                        if isinstance(c, ast.FunctionDef) and c.name in _METHODS)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RAGDashboard")
+    body = [c for c in cls.body if isinstance(c, ast.FunctionDef) and c.name in _METHODS]
     monkeypatch.setenv("EMBED_MODEL", "nomic-embed-text")
-    ns = {"os": os, "json": json, "np": np, "pd": pd, "re": re,
-          "secrets": secrets, "requests": requests, "queue": queue,
-          "preflight": preflight}
+    ns = answer_stage({"queue": queue, "preflight": preflight})
     exec(compile(ast.Module(body=body, type_ignores=[]), str(DASHBOARD), "exec"), ns)
     return ns
 
@@ -99,24 +73,19 @@ def _peak_extra(fn):
 
 
 def _app(ns, tmp_path):
-    app = SimpleNamespace(base_dir=str(tmp_path), df=None, embedding_matrix=None)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
-    return app
+    return SimpleNamespace(base_dir=str(tmp_path), df=None, embedding_matrix=None)
 
 
 def test_normalising_a_float32_matrix_takes_no_second_copy(monkeypatch):
     ns = _namespace(monkeypatch)
     matrix = _corpus()
-    original = matrix
-    app = SimpleNamespace(embedding_matrix=matrix)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
 
-    _, extra = _peak_extra(app._prepare_matrix)
+    normalised, extra = _peak_extra(lambda: ns["normalise_matrix"](matrix))
 
     assert extra < 0.05 * matrix.nbytes
-    assert app.embedding_matrix is original
-    assert app.embedding_matrix.dtype == np.float32
-    norms = np.linalg.norm(app.embedding_matrix[::500], axis=1)
+    assert normalised is matrix
+    assert normalised.dtype == np.float32
+    norms = np.linalg.norm(normalised[::500], axis=1)
     np.testing.assert_allclose(norms, 1.0, atol=1e-5)
 
 
@@ -124,13 +93,11 @@ def test_a_float64_matrix_is_converted_once_and_normalised(monkeypatch):
     ns = _namespace(monkeypatch)
     matrix = np.random.default_rng(1).standard_normal((2_000, DIM)) * 5
 
-    app = SimpleNamespace(embedding_matrix=matrix)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
-    app._prepare_matrix()
+    normalised = ns["normalise_matrix"](matrix)
 
-    assert app.embedding_matrix.dtype == np.float32
-    assert app.embedding_matrix.flags.c_contiguous
-    np.testing.assert_allclose(np.linalg.norm(app.embedding_matrix, axis=1), 1.0, atol=1e-5)
+    assert normalised.dtype == np.float32
+    assert normalised.flags.c_contiguous
+    np.testing.assert_allclose(np.linalg.norm(normalised, axis=1), 1.0, atol=1e-5)
     assert matrix.dtype == np.float64        # the caller's array is left alone
 
 
@@ -140,24 +107,20 @@ def test_a_read_only_matrix_is_normalised_without_touching_the_original(monkeypa
     matrix.flags.writeable = False
     before = matrix.copy()
 
-    app = SimpleNamespace(embedding_matrix=matrix)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
-    app._prepare_matrix()
+    normalised = ns["normalise_matrix"](matrix)
 
     np.testing.assert_array_equal(matrix, before)
-    np.testing.assert_allclose(np.linalg.norm(app.embedding_matrix, axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(np.linalg.norm(normalised, axis=1), 1.0, atol=1e-5)
 
 
 def test_a_zero_row_stays_zero(monkeypatch):
     ns = _namespace(monkeypatch)
     matrix = np.zeros((3, 4), dtype=np.float32)
     matrix[1] = [3, 0, 4, 0]
-    app = SimpleNamespace(embedding_matrix=matrix)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
 
-    app._prepare_matrix()
+    normalised = ns["normalise_matrix"](matrix)
 
-    np.testing.assert_allclose(app.embedding_matrix, [[0] * 4, [0.6, 0, 0.8, 0], [0] * 4])
+    np.testing.assert_allclose(normalised, [[0] * 4, [0.6, 0, 0.8, 0], [0] * 4])
 
 
 def test_loading_fifty_thousand_chunks_holds_about_one_copy(monkeypatch, tmp_path):

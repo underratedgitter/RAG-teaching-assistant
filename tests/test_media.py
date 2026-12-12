@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 
 import media
-from _pipeline import load
+from _pipeline import TRANSCRIBE, load
 
 ROOT = Path(__file__).parent.parent
-SCRIPTS = ["video_to_mp3.py", "dashboard.py", "mp3_to_json.py"]
+SCRIPTS = ["rag_assistant/ingest.py", "dashboard.py", "rag_assistant/transcribe.py"]
 
 
 @pytest.mark.parametrize("name", [
@@ -34,7 +34,7 @@ def test_the_video_extension_is_stripped_in_any_case(name, expected):
 
 
 def test_the_transcriber_strips_an_uppercase_video_extension_from_a_title():
-    ns = load("mp3_to_json.py", functions=["split_audio_name"],
+    ns = load(TRANSCRIBE, functions=["split_audio_name"],
               namespace={"os": os, "strip_video_extension": media.strip_video_extension})
     assert ns["split_audio_name"]("audios/3_Intro.MP4.mp3") == ("3", "Intro")
 
@@ -42,6 +42,6 @@ def test_the_transcriber_strips_an_uppercase_video_extension_from_a_title():
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_no_script_keeps_its_own_list_of_extensions(script):
     source = (ROOT / script).read_text(encoding="utf-8")
-    assert "from media import" in source
+    assert "media import" in source
     for extension in media.VIDEO_EXTENSIONS:
         assert f"'{extension}'" not in source and f'"{extension}"' not in source

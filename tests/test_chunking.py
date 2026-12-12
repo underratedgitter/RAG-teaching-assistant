@@ -1,9 +1,9 @@
 """Tests for merge_segments — the chunking that retrieval quality depends on."""
-from _pipeline import load
+from _pipeline import INDEX, load
 
 # Import merge_segments without running the module's top-level pipeline,
 # which reads jsons/ and calls Ollama.
-merge_segments = load("preprocess_json.py", functions=["merge_segments"])["merge_segments"]
+merge_segments = load(INDEX, functions=["merge_segments"])["merge_segments"]
 
 
 def seg(text, start, end, number="1", title="L1"):

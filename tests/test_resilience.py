@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 import media
-from _pipeline import WHISPER_CONFIG, load
+from _pipeline import ANSWER, INDEX, INGEST, TRANSCRIBE, WHISPER_CONFIG, load
 
 ROOT = Path(__file__).parent.parent
 
@@ -39,7 +39,7 @@ def jsons_dir(tmp_path, monkeypatch):
 
 
 def test_complete_transcript_is_skipped(jsons_dir):
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     (jsons_dir / "a.mp3.json").write_text(
         json.dumps({"chunks": [{"text": "hi", "start": 0, "end": 1}]})
     , encoding="utf-8")
@@ -47,19 +47,19 @@ def test_complete_transcript_is_skipped(jsons_dir):
 
 
 def test_missing_transcript_is_not_skipped(jsons_dir):
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     assert already("nope.mp3.json") is False
 
 
 def test_empty_transcript_is_not_skipped(jsons_dir):
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     (jsons_dir / "a.mp3.json").write_text("", encoding="utf-8")
     assert already("a.mp3.json") is False
 
 
 def test_truncated_transcript_is_redone_and_removed(jsons_dir):
     """The regression: a half-written JSON used to look finished forever."""
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     path = jsons_dir / "a.mp3.json"
     path.write_text('{"chunks": [{"text": "hi", "sta', encoding="utf-8")   # killed mid-write
 
@@ -68,7 +68,7 @@ def test_truncated_transcript_is_redone_and_removed(jsons_dir):
 
 
 def test_transcript_with_no_chunks_is_not_skipped(jsons_dir):
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     (jsons_dir / "a.mp3.json").write_text(json.dumps({"chunks": [], "text": ""}), encoding="utf-8")
     assert already("a.mp3.json") is False
 
@@ -77,7 +77,7 @@ def test_transcript_with_no_chunks_is_not_skipped(jsons_dir):
 
 def test_partial_file_is_cleaned_up(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    cleanup = _extract("video_to_mp3.py", "_cleanup")
+    cleanup = _extract(INGEST, "_cleanup")
     p = tmp_path / ".1_x.mp3.partial"
     p.write_bytes(b"\x00" * 10)
     cleanup(str(p))
@@ -85,7 +85,7 @@ def test_partial_file_is_cleaned_up(tmp_path, monkeypatch):
 
 
 def test_cleanup_is_safe_when_file_is_absent(tmp_path):
-    cleanup = _extract("video_to_mp3.py", "_cleanup")
+    cleanup = _extract(INGEST, "_cleanup")
     cleanup(str(tmp_path / "does-not-exist"))   # must not raise
 
 
@@ -107,7 +107,7 @@ def _video_helpers(tmp_path, monkeypatch):
     (tmp_path / "audios").mkdir(exist_ok=True)
     (tmp_path / "videos").mkdir(exist_ok=True)
     return load(
-        "video_to_mp3.py",
+        INGEST,
         functions="all",
         constants={"PARTIAL_FAILURE"},
         namespace={
@@ -312,7 +312,7 @@ def test_artifacts_record_a_matching_corpus_id(tmp_path, monkeypatch):
 
     monkeypatch.setenv("EMBED_MODEL", "nomic-embed-text")
     ns = load(
-        "preprocess_json.py",
+        INDEX,
         functions=["cache_key", "save_artifacts", "_plain"],
         constants={"EMBED_MODEL", "DOCUMENT_PREFIX", "CACHE_DIR"},
         namespace={"os": os, "json": json, "hashlib": hashlib, "np": np, "pd": pd},
@@ -375,7 +375,7 @@ def test_a_crash_between_artifact_writes_never_pairs_chunks_with_a_foreign_matri
 
     monkeypatch.setenv("EMBED_MODEL", "nomic-embed-text")
     ns = load(
-        "preprocess_json.py",
+        INDEX,
         functions=["cache_key", "save_artifacts", "_plain"],
         constants={"EMBED_MODEL", "DOCUMENT_PREFIX", "CACHE_DIR"},
         namespace={"os": os, "json": json, "hashlib": hashlib, "np": np, "pd": pd},
@@ -413,7 +413,7 @@ def test_a_crash_between_artifact_writes_never_pairs_chunks_with_a_foreign_matri
 
 
 def test_matrix_from_another_corpus_is_rejected():
-    ns = load("dashboard.py", functions=["_matrix_matches_dataframe"])
+    ns = load(ANSWER, functions=["_matrix_matches_dataframe"])
 
     class Frame:
         attrs = {"corpus_id": "new"}
@@ -430,7 +430,9 @@ def test_matrix_from_another_corpus_is_rejected():
 # ── the scripts stay importable/parseable ───────────────────────────────────
 
 @pytest.mark.parametrize(
-    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py"]
+    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py",
+     "rag_assistant/ingest.py", "rag_assistant/transcribe.py", "rag_assistant/index.py",
+     "rag_assistant/answer.py", "rag_assistant/config.py"]
 )
 def test_script_compiles(script):
     src = (ROOT / script).read_text(encoding="utf-8")
@@ -439,7 +441,7 @@ def test_script_compiles(script):
 
 def test_atomic_writes_are_used_everywhere_output_is_produced():
     """Every producer writes to a temp path and renames."""
-    for script in ("video_to_mp3.py", "mp3_to_json.py"):
+    for script in ("rag_assistant/ingest.py", "rag_assistant/transcribe.py"):
         src = (ROOT / script).read_text(encoding="utf-8")
         assert "os.replace(" in src, f"{script} should rename atomically"
         assert ".partial" in src, f"{script} should stage output in a temp file"
@@ -467,7 +469,7 @@ def test_open_folder_does_not_use_windows_only_api():
 
 def test_gpu_offload_is_not_assumed_on_intel_mac():
     """num_gpu must not be sent where no GPU offload exists."""
-    src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/answer.py").read_text(encoding="utf-8")
     assert '"num_gpu": 99' not in src.replace('GENERATION_OPTIONS["num_gpu"] = 99', ""), \
         "num_gpu should be conditional, not inlined in the request"
     assert "_has_gpu_offload" in src
@@ -475,7 +477,7 @@ def test_gpu_offload_is_not_assumed_on_intel_mac():
 
 def _pick_device(cuda_devices=0):
     """Load pick_device() alone, with a stub CTranslate2 reporting N GPUs."""
-    ns = load("mp3_to_json.py", functions=["pick_device"], namespace={
+    ns = load(TRANSCRIBE, functions=["pick_device"], namespace={
         "os": os,
         "ctranslate2": type("ct", (), {
             "get_cuda_device_count": staticmethod(lambda: cuda_devices)}),
@@ -508,7 +510,7 @@ def test_model_load_failure_is_reported_not_raised(monkeypatch):
             raise RuntimeError("Model initialization failed")
 
     ns = load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["pick_device", "load_model", "resolve_model"],
         constants=WHISPER_CONFIG,
         namespace={
@@ -535,7 +537,7 @@ def _transcription_helpers(model, beam_size=1, use_vad=True, language="en"):
     reads the audios/ directory — which a fresh checkout does not have.
     """
     return load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["transcribe", "transcribe_with_fallback"],
         namespace={"os": os, "model": model,
                    "_beam_size": beam_size, "_use_vad": use_vad,
@@ -600,6 +602,11 @@ def _run_transcription(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_faster_whisper)
     monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_utils)
     _StubWhisperModel.instances = []
+    # The stage module binds faster-whisper when it is imported, so it has to be
+    # imported afresh to see the stub.
+    import rag_assistant
+    monkeypatch.delitem(sys.modules, "rag_assistant.transcribe", raising=False)
+    monkeypatch.delattr(rag_assistant, "transcribe", raising=False)
 
     try:
         # run_name matters: with the default "<run_path>", a script that ever
@@ -681,7 +688,7 @@ def test_the_transcription_language_comes_from_the_environment(monkeypatch, sett
         monkeypatch.delenv("WHISPER_LANGUAGE", raising=False)
     else:
         monkeypatch.setenv("WHISPER_LANGUAGE", setting)
-    ns = load("mp3_to_json.py", constants={"_language"}, namespace={"os": os})
+    ns = load(TRANSCRIBE, constants={"_language"}, namespace={"os": os})
     assert ns["_language"] == expected
 
 
@@ -728,7 +735,9 @@ def test_the_helpers_run_no_pipeline_code(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "script", ["mp3_to_json.py", "video_to_mp3.py", "preprocess_json.py", "dashboard.py"]
+    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py",
+     "rag_assistant/ingest.py", "rag_assistant/transcribe.py", "rag_assistant/index.py",
+     "rag_assistant/answer.py", "rag_assistant/config.py"]
 )
 def test_a_module_level_directory_read_follows_its_creation(script):
     """A fresh clone has no audios/, jsons/ or videos/.
@@ -759,13 +768,13 @@ def test_a_module_level_directory_read_follows_its_creation(script):
 
 def test_greedy_decoding_is_the_default():
     """beam_size=5 is faster-whisper's default and several times slower."""
-    src = (ROOT / "mp3_to_json.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/transcribe.py").read_text(encoding="utf-8")
     assert 'os.environ.get("WHISPER_BEAM_SIZE", "1")' in src
 
 
 def test_compute_type_matches_the_device():
     """float16 is a GPU feature; int8 is what makes the CPU path usable."""
-    src = (ROOT / "mp3_to_json.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/transcribe.py").read_text(encoding="utf-8")
     assert '"float16" if device == "cuda" else "int8"' in src
 
 
@@ -774,7 +783,7 @@ def test_torch_is_no_longer_a_dependency():
     reqs = [ln.split("#")[0].strip()
             for ln in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert not any(ln.startswith("torch") for ln in reqs if ln)
-    for script in ("mp3_to_json.py", "preprocess_json.py", "dashboard.py"):
+    for script in ("rag_assistant/transcribe.py", "rag_assistant/index.py", "dashboard.py"):
         assert "import torch" not in (ROOT / script).read_text(encoding="utf-8")
 
 

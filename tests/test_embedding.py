@@ -20,7 +20,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from _pipeline import load
+from _pipeline import INDEX, load
 
 ROOT = Path(__file__).parent.parent
 
@@ -29,7 +29,7 @@ def load_module(monkeypatch, model="nomic-embed-text"):
     """Load preprocess_json's helpers without running its pipeline."""
     monkeypatch.setenv("EMBED_MODEL", model)
     return load(
-        "preprocess_json.py",
+        INDEX,
         functions={
             "cache_key", "load_cached", "save_cached", "_vectors", "_embed_batch",
             "create_embedding", "_make_session",
@@ -66,7 +66,7 @@ def _managed(session):
 
 def function_source(name):
     """The source of one top-level function, for asserting on its text."""
-    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/index.py").read_text(encoding="utf-8")
     start = src.index(f"def {name}")
     rest = src[start:]
     end = re.search(r"\n(?=[^\s#])", rest[len(f"def {name}"):])
@@ -167,7 +167,7 @@ def test_cache_is_read_without_pickle():
 
 def test_no_joblib_left_in_the_pipeline():
     """joblib.load unpickles, so a tampered artifact would run code."""
-    src = (ROOT / "preprocess_json.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/index.py").read_text(encoding="utf-8")
     assert "joblib" not in src
 
 
