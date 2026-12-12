@@ -38,6 +38,7 @@ _FUNCTIONS = {
     "_matrix_matches_dataframe",
     "_local_ollama_host",
     "_format_size",
+    "_next_step_hint",
     "_parse_progress",
     "_clean_field",
     "_neutralise_tags",
@@ -1952,3 +1953,36 @@ def test_start_up_sweeps_the_partial_copies_an_interrupted_upload_left(ns, tmp_p
 ])
 def test_sizes_are_shown_in_readable_units(ns, size, text):
     assert ns["_format_size"](size) == text
+
+
+# ── the opening message names the next step for the library's state ───────
+
+def test_next_step_hint_for_an_empty_library(ns, tmp_path):
+    hint = ns["_next_step_hint"](str(tmp_path), 0)
+    assert "Upload Videos" in hint
+    assert "Process Videos" in hint
+
+
+def test_next_step_hint_for_videos_not_yet_processed(ns, tmp_path):
+    (tmp_path / "a.mp4").write_bytes(b"")
+    (tmp_path / "B.MKV").write_bytes(b"")
+    (tmp_path / "notes.txt").write_bytes(b"")
+    hint = ns["_next_step_hint"](str(tmp_path), 0)
+    assert hint.startswith("2 videos found")
+    assert "Process Videos" in hint
+
+
+def test_next_step_hint_for_one_video_is_singular(ns, tmp_path):
+    (tmp_path / "a.mp4").write_bytes(b"")
+    assert ns["_next_step_hint"](str(tmp_path), 0).startswith("1 video found")
+
+
+def test_next_step_hint_for_an_indexed_library_says_to_ask(ns, tmp_path):
+    (tmp_path / "a.mp4").write_bytes(b"")
+    hint = ns["_next_step_hint"](str(tmp_path), 42)
+    assert "Ask" in hint
+    assert "Upload" not in hint
+
+
+def test_next_step_hint_survives_a_missing_folder(ns, tmp_path):
+    assert "Upload Videos" in ns["_next_step_hint"](str(tmp_path / "gone"), 0)

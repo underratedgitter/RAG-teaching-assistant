@@ -43,7 +43,7 @@ requirements_hash() {
 }
 
 install_failed() {
-  die "Installing requirements failed (error above). A Python with no prebuilt wheels for your machine is the usual cause: delete $venv and run this again with Python 3.11 to 3.13, or with uv installed, which fetches one."
+  die "Installing requirements failed (error above). Check your internet connection first: the packages download once. If you are online, a Python with no prebuilt wheels for your machine is the usual cause: delete $venv and run this again with Python 3.11 to 3.13, or with uv installed, which fetches one."
 }
 
 install_requirements() {
@@ -65,6 +65,11 @@ fi
 
 say "Checking ffmpeg, Ollama and models"
 "$py" preflight.py || say "Something above is missing. The dashboard still opens, but processing or answering needs it."
+
+if [[ ${RAG_NO_GUI:-0} != 1 ]]; then
+  # Without Tk the window cannot open; say so here instead of ending in a traceback.
+  "$py" -c 'import tkinter' 2>/dev/null || die "This Python has no tkinter, which the dashboard window needs. Install your Python's Tk package (macOS: brew install python-tk, Debian/Ubuntu: sudo apt install python3-tk), and run this again. With uv installed, delete $venv first so it can fetch a Python that includes Tk."
+fi
 
 if [[ ${RAG_NO_GUI:-0} == 1 ]]; then
   "$py" -c 'import dashboard' || die "dashboard.py does not import. If the error mentions tkinter, install your Python's Tk package (macOS: brew install python-tk, Debian/Ubuntu: sudo apt install python3-tk)."

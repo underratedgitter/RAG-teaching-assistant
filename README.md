@@ -18,9 +18,20 @@ From a fresh clone, one command:
 
 It creates `.venv` (with [uv](https://docs.astral.sh/uv/) if you have it, otherwise `python3 -m venv`), installs `requirements.txt`, checks that ffmpeg, faster-whisper, Ollama and both models are in place (the [startup checks](#startup-checks)), and opens the dashboard. When something is missing it prints the exact command that fixes it (`brew install ffmpeg`, `ollama pull qwen2.5:1.5b`) and, on an interactive terminal, offers to pull the missing models. It never pulls without a yes or `RAG_AUTO_PULL=1`. A missing piece does not stop the dashboard opening: you can still ask questions of an already-processed library without ffmpeg.
 
-Running it again is quick: dependencies are reinstalled only when `requirements.txt` changes, so a second launch is the preflight and the window, about a second. `make check` (or `.venv/bin/python preflight.py`) runs the checks alone.
+Running it again is quick: dependencies are reinstalled only when `requirements.txt` changes, so a second launch is the preflight and the window, about a second. `make check` (or `.venv/bin/python preflight.py`) runs the checks alone, and `make check` works before the first `make start`, using `python3` until `.venv` exists.
 
-The launcher needs bash, so on Windows follow the manual steps under [Requirements](#requirements). It needs Python 3.11–3.14 with Tk. If the dashboard will not import, install your Python's Tk package (`brew install python-tk`, `sudo apt install python3-tk`). Intel Macs have no `onnxruntime` wheel for Python 3.14, so use 3.11–3.13 there; with uv installed the launcher fetches a suitable Python itself.
+**Your first five minutes.** The window tells you the next step as it opens. With nothing in the library: click **Upload Videos**, choose one or more recordings, then **Process Videos** (the first run downloads the Whisper weights and transcribes, so it is slow once). When the status bar shows chunks indexed, type a question and click **Ask**. Next launch it opens straight to Ask.
+
+The launcher needs bash, so on Windows use PowerShell instead (Python 3.11–3.14 from python.org includes Tk; [ffmpeg](https://ffmpeg.org/) and [Ollama](https://ollama.com/download) installed first):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python preflight.py      # prints the exact fix for anything missing
+.venv\Scripts\python dashboard.py
+```
+
+The launcher needs Python 3.11–3.14 with Tk and stops with the package to install if Tk is missing (`brew install python-tk`, `sudo apt install python3-tk`). Intel Macs have no `onnxruntime` wheel for Python 3.14, so use 3.11–3.13 there; with uv installed the launcher fetches a suitable Python itself.
 
 For CI or a headless smoke test, `RAG_NO_GUI=1 ./scripts/start.sh` does the same setup and checks, confirms `dashboard.py` imports, and exits without opening the window.
 
@@ -117,6 +128,7 @@ would rather wait for the accuracy.
 To set up by hand instead of using the [Quickstart](#quickstart) launcher:
 
 ```bash
+python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 ollama pull nomic-embed-text     # embeddings
@@ -186,7 +198,10 @@ and the window stays usable: ask again once it is fixed.
 
 ## Running it
 
+Without the dashboard's buttons, from the activated `.venv` (the launcher creates it):
+
 ```bash
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 mkdir -p videos audios jsons
 # put lecture recordings in videos/   (.mp4 .avi .mkv .mov)
 
