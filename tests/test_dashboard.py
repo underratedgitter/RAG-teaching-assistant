@@ -27,6 +27,7 @@ import requests
 
 import media
 import preflight
+from _pipeline import answer_stage
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
 
@@ -35,22 +36,10 @@ LEGACY_ARTIFACT = "embeddings.joblib"
 
 _FUNCTIONS = {
     "_abort_on_bad_settings",
-    "_matrix_matches_dataframe",
     "_local_ollama_host",
     "_format_size",
     "_next_step_hint",
     "_parse_progress",
-    "_clean_field",
-    "_neutralise_tags",
-    "_time_parts",
-    "build_prompt",
-    "format_sources",
-    "merge_adjacent_rows",
-    "_estimate_tokens",
-    "_excerpt_tokens",
-    "_excerpt_budget",
-    "_fit_rows",
-    "_num_ctx",
 }
 _METHODS = {
     "load_embeddings",
@@ -74,27 +63,8 @@ _METHODS = {
     "_remove_stale_uploads",
 }
 _CONSTANTS = {
-    "TOP_K",
-    "SIMILARITY_THRESHOLD",
-    "FALLBACK_K",
-    "OLLAMA_TIMEOUT",
-    "OLLAMA_URL",
-    "EMBED_MODEL",
-    "ANSWER_MODEL",
-    "DOCUMENT_PREFIX",
-    "QUERY_PREFIX",
-    "SYSTEM_PROMPT",
-    "LOW_RELEVANCE_NOTE",
-    "GENERATION_OPTIONS",
-    "NUM_PREDICT",
-    "CHARS_PER_TOKEN",
-    "CONTEXT_STEP",
     "OLLAMA_START_WAIT_S",
     "_LOOPBACK_HOSTS",
-    "EXCERPT_TAG_TOKENS",
-    "MAX_CONTEXT_TOKENS",
-    "PROMPT_OVERHEAD_TOKENS",
-    "_TAG_RE",
     "_PROGRESS_RE",
 }
 
@@ -232,6 +202,7 @@ def _namespace():
             showerror=lambda *args, **kwargs: None,
         ),
     }
+    ns = answer_stage(ns)
     exec(compile(ast.Module(body=body, type_ignores=[]), str(DASHBOARD), "exec"), ns)
     return ns
 
@@ -290,7 +261,9 @@ def test_a_missing_corpus_file_clears_previous_state(ns, tmp_path):
 
 def test_the_loader_never_unpickles_anything():
     """A tampered artifact must not be able to run code when it is loaded."""
-    src = DASHBOARD.read_text(encoding="utf-8")
+    src = DASHBOARD.read_text(encoding="utf-8") + (
+        Path(__file__).parents[1] / "rag_assistant" / "answer.py"
+    ).read_text(encoding="utf-8")
     assert "allow_pickle=True" not in src
     # The legacy file may be named, as the artifact to clean up or ignore;
     # nothing else may refer to the pickle library.

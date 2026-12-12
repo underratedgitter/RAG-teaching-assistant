@@ -17,6 +17,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 import preflight
+from _pipeline import answer_stage
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
 
@@ -24,11 +25,6 @@ DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
 _POLLER = "_drain_ui_queue"
 _POLL_STOPPER = "_stop_polling"
 
-_FUNCTIONS = {
-    "_clean_field", "_neutralise_tags", "_time_parts", "build_prompt", "format_sources",
-    "merge_adjacent_rows",
-    "_estimate_tokens", "_excerpt_tokens", "_excerpt_budget", "_fit_rows", "_num_ctx",
-}
 _METHODS = {
     "log",
     "log_safe",
@@ -40,24 +36,6 @@ _METHODS = {
     "_answer",
 }
 _CONSTANTS = {
-    "TOP_K",
-    "SIMILARITY_THRESHOLD",
-    "FALLBACK_K",
-    "OLLAMA_TIMEOUT",
-    "OLLAMA_URL",
-    "EMBED_MODEL",
-    "ANSWER_MODEL",
-    "QUERY_PREFIX",
-    "SYSTEM_PROMPT",
-    "LOW_RELEVANCE_NOTE",
-    "GENERATION_OPTIONS",
-    "NUM_PREDICT",
-    "CHARS_PER_TOKEN",
-    "CONTEXT_STEP",
-    "EXCERPT_TAG_TOKENS",
-    "MAX_CONTEXT_TOKENS",
-    "PROMPT_OVERHEAD_TOKENS",
-    "_TAG_RE",
     "UI_POLL_MS",
     "TERMINAL_MAX_LINES",
 }
@@ -74,9 +52,8 @@ def _namespace():
     tree, methods = _class_methods()
     body = [
         node for node in tree.body
-        if (isinstance(node, ast.FunctionDef) and node.name in _FUNCTIONS)
-        or (isinstance(node, ast.Assign) and any(
-            getattr(target, "id", None) in _CONSTANTS for target in node.targets))
+        if isinstance(node, ast.Assign) and any(
+            getattr(target, "id", None) in _CONSTANTS for target in node.targets)
     ]
     body.extend(method for method in methods if method.name in _METHODS)
     ns = {
@@ -89,6 +66,7 @@ def _namespace():
         "preflight": preflight,
         "HTTPAdapter": HTTPAdapter,
     }
+    ns = answer_stage(ns)
     exec(compile(ast.Module(body=body, type_ignores=[]), str(DASHBOARD), "exec"), ns)
     return ns
 

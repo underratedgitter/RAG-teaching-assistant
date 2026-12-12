@@ -9,53 +9,41 @@ anything that does not belong to the corpus it is asked about.
 import ast
 import builtins
 import json
-import os
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 import pytest
+
+from _pipeline import answer_stage
 
 ROOT = Path(__file__).parents[1]
 
-_CONSTANTS = {"EMBED_MODEL", "DOCUMENT_PREFIX", "QUERY_PREFIX"}
-_FUNCTIONS = {"_matrix_matches_dataframe"}
-_METHODS = {"load_embeddings", "_prepare_matrix"}
+_METHODS = {"load_embeddings"}
 
 
 def _namespace(monkeypatch, embed_model="current"):
-    """Exec the loader and the constants it reads into a stub namespace."""
+    """Exec the loader and the answer-stage code it calls into a stub namespace."""
     path = ROOT / "dashboard.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    body = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(target, "id", None) in _CONSTANTS for target in node.targets
-        ):
-            body.append(node)
-        elif isinstance(node, ast.FunctionDef) and node.name in _FUNCTIONS:
-            body.append(node)
     cls = next(
         node for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name == "RAGDashboard"
     )
-    body += [
+    body = [
         node for node in cls.body
         if isinstance(node, ast.FunctionDef) and node.name in _METHODS
     ]
 
     monkeypatch.setenv("EMBED_MODEL", embed_model)
-    ns = dict(os=os, json=json, np=np, pd=pd)
+    ns = answer_stage()
     exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), ns)
     return ns
 
 
 def _app(ns, tmp_path):
-    """A stand-in for the dashboard, with the real matrix preparation."""
-    app = SimpleNamespace(base_dir=str(tmp_path), df=None, embedding_matrix=None)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
-    return app
+    """A stand-in for the dashboard."""
+    return SimpleNamespace(base_dir=str(tmp_path), df=None, embedding_matrix=None)
 
 
 def _chunks():

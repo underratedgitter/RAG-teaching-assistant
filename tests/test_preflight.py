@@ -119,14 +119,13 @@ def test_the_defaults_match_the_ones_the_scripts_use(monkeypatch):
     for name in preflight.DEFAULTS:
         monkeypatch.delenv(name, raising=False)
     import ast
-    for script, names in (("dashboard.py", ("OLLAMA_URL", "EMBED_MODEL", "ANSWER_MODEL")),
-                          ("preprocess_json.py", ("OLLAMA_URL", "EMBED_MODEL"))):
-        for node in ast.parse((ROOT / script).read_text(encoding="utf-8")).body:
-            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names:
-                call = node.value
-                while call.func.attr == "rstrip":    # OLLAMA_URL drops a trailing slash
-                    call = call.func.value
-                assert call.args[1].value == preflight.DEFAULTS[node.targets[0].id], script
+    names = ("OLLAMA_URL", "EMBED_MODEL", "ANSWER_MODEL")
+    for node in ast.parse((ROOT / "rag_assistant/config.py").read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names:
+            call = node.value
+            while call.func.attr == "rstrip":    # OLLAMA_URL drops a trailing slash
+                call = call.func.value
+            assert call.args[1].value == preflight.DEFAULTS[node.targets[0].id]
 
 
 # ── ffmpeg and faster-whisper ───────────────────────────────────────────────
@@ -790,11 +789,10 @@ def test_a_hub_endpoint_with_a_bad_port_is_unreachable_not_an_error(monkeypatch)
     assert preflight._hub_reachable() is False
 
 
-@pytest.mark.parametrize("script", ["dashboard.py", "preprocess_json.py"])
-def test_a_trailing_slash_on_ollama_url_does_not_double_the_request_path(monkeypatch, script):
-    # preflight accepts the slash, so the scripts must too: "//api/embed" is
+def test_a_trailing_slash_on_ollama_url_does_not_double_the_request_path(monkeypatch):
+    # preflight accepts the slash, so the settings must too: "//api/embed" is
     # not a route Ollama serves.
-    from _pipeline import load
+    from _pipeline import CONFIG, load
     monkeypatch.setenv("OLLAMA_URL", "http://localhost:11434/")
-    namespace = load(script, constants={"OLLAMA_URL"}, namespace={"os": os})
+    namespace = load(CONFIG, constants={"OLLAMA_URL"}, namespace={"os": os})
     assert namespace["OLLAMA_URL"] == "http://localhost:11434"

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import media
-from _pipeline import WHISPER_CONFIG, load
+from _pipeline import INGEST, TRANSCRIBE, WHISPER_CONFIG, load
 
 ROOT = Path(__file__).parent.parent
 
@@ -22,7 +22,7 @@ def _video_helpers(tmp_path, monkeypatch):
     (tmp_path / "audios").mkdir(exist_ok=True)
     (tmp_path / "videos").mkdir(exist_ok=True)
     return load(
-        "video_to_mp3.py",
+        INGEST,
         functions="all",
         constants={"PARTIAL_FAILURE"},
         namespace={
@@ -82,14 +82,14 @@ def test_non_dict_json_transcript_treated_as_corrupt(tmp_path, monkeypatch):
     bad_json = jsons_dir / "lecture.mp3.json"
     bad_json.write_text("[]", encoding="utf-8")
 
-    already = _extract("mp3_to_json.py", "already_transcribed")
+    already = _extract(TRANSCRIBE, "already_transcribed")
     assert already("lecture.mp3.json") is False
     assert not bad_json.exists()
 
 
 def test_split_audio_name():
     """Fix 7: title metadata derives cleanly and strips video extensions."""
-    split = _extract("mp3_to_json.py", "split_audio_name")
+    split = _extract(TRANSCRIBE, "split_audio_name")
     assert split("1_lecture.mp4.mp3") == ("1", "lecture")
     assert split("3_My_Talk.MOV.mp3") == ("3", "My_Talk")
     assert split("intro.mp3") == ("1", "intro")
@@ -144,7 +144,7 @@ def test_cuda_exhausted_falls_back_to_cpu(monkeypatch):
             self.cpu_threads = cpu_threads
 
     ns = load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["pick_device", "load_model", "resolve_model"],
         constants=WHISPER_CONFIG,
         namespace={
@@ -175,7 +175,7 @@ def test_cuda_success_makes_no_cpu_attempt(monkeypatch):
             self.cpu_threads = cpu_threads
 
     ns = load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["pick_device", "load_model", "resolve_model"],
         constants=WHISPER_CONFIG,
         namespace={
@@ -198,7 +198,7 @@ def _model_loader(monkeypatch, download, whisper):
     monkeypatch.delenv("WHISPER_DEVICE", raising=False)
     monkeypatch.delenv("WHISPER_MODEL", raising=False)
     return load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["pick_device", "load_model", "resolve_model"],
         constants=WHISPER_CONFIG,
         namespace={
@@ -285,7 +285,7 @@ def test_a_local_model_folder_is_used_as_it_is(monkeypatch, tmp_path):
 
     monkeypatch.setenv("WHISPER_MODEL", str(tmp_path))
     ns = load(
-        "mp3_to_json.py",
+        TRANSCRIBE,
         functions=["pick_device", "load_model", "resolve_model"],
         constants=WHISPER_CONFIG,
         namespace={

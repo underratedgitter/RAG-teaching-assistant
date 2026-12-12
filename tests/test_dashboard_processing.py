@@ -21,6 +21,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 
 import preflight
+from _pipeline import CONFIG, load
 
 DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
 
@@ -35,7 +36,7 @@ _METHODS = {
 }
 _CONSTANTS = {
     "PIPELINE_STEPS", "STAGE_COUNT", "_PROGRESS_RE", "CANCEL_GRACE_S",
-    "ROOT_PARTIAL_FILES", "PARTIAL_FAILURE",
+    "ROOT_PARTIAL_FILES",
 }
 
 
@@ -55,6 +56,7 @@ def _namespace():
     ns = {"os": os, "re": re, "signal": signal, "subprocess": subprocess,
           "sys": sys, "threading": threading, "time": time, "preflight": preflight,
           "messagebox": SimpleNamespace(askyesno=lambda title, message: True)}
+    ns = load(CONFIG, constants={"PARTIAL_FAILURE"}, namespace=ns)
     exec(compile(ast.Module(body=body, type_ignores=[]), str(DASHBOARD), "exec"), ns)
     return ns
 

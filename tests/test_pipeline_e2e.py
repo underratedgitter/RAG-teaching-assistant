@@ -18,11 +18,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
-import numpy as np
-import pandas as pd
 import pytest
+
+from _pipeline import answer_stage
 
 ROOT = Path(__file__).parents[1]
 
@@ -205,21 +205,12 @@ def _progress(output):
 def _dashboard_loader(workspace):
     """The dashboard's real loader and matrix preparation, without Tk."""
     tree = ast.parse((ROOT / "dashboard.py").read_text(encoding="utf-8"))
-    wanted = {"EMBED_MODEL", "DOCUMENT_PREFIX"}
-    body = [
-        node for node in tree.body
-        if (isinstance(node, ast.Assign)
-            and any(getattr(t, "id", None) in wanted for t in node.targets))
-        or (isinstance(node, ast.FunctionDef) and node.name == "_matrix_matches_dataframe")
-    ]
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RAGDashboard")
-    body += [n for n in cls.body
-             if isinstance(n, ast.FunctionDef) and n.name in {"load_embeddings", "_prepare_matrix"}]
-    ns = {"os": os, "json": json, "np": np, "pd": pd}
+    body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "load_embeddings"]
     os.environ["EMBED_MODEL"] = workspace.env["EMBED_MODEL"]
+    ns = answer_stage()
     exec(compile(ast.Module(body=body, type_ignores=[]), "dashboard.py", "exec"), ns)
     app = SimpleNamespace(base_dir=str(workspace.root), df=None, embedding_matrix=None)
-    app._prepare_matrix = MethodType(ns["_prepare_matrix"], app)
     ns["load_embeddings"](app)
     return app
 
