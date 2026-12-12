@@ -497,6 +497,10 @@ def main():
             for model in models:
                 print(f"         then: ollama pull {model}")
             break
+    if problems:
+        print(f"Missing: {', '.join(problem.piece for problem in problems)}. The fixes are listed above.")
+    else:
+        print("Ready: everything checked is in place.")
     return 1 if problems else 0
 
 

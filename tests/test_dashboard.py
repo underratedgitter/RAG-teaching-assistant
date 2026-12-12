@@ -1632,31 +1632,38 @@ def test_a_good_load_clears_an_earlier_problem(ns, tmp_path):
     assert app.df is not None and app._index_problem is None
 
 
-def test_the_no_data_dialog_gives_the_reason_the_index_was_not_loaded(ns):
+def test_the_no_data_dialog_gives_the_reason_the_index_was_not_loaded(ns, tmp_path):
     warnings = []
     ns["messagebox"].showwarning = lambda title, message: warnings.append((title, message))
     app = _busy_app(ns)
     app.df = None
+    app.videos_dir = str(tmp_path)
     app._index_problem = "the embedding matrix is missing"
 
     ns["ask_question"](app)
 
     [(title, message)] = warnings
     assert title == "No Data"
-    assert message.startswith("Process videos first!")
+    assert message.startswith(ns["_next_step_hint"](str(tmp_path), 0))
     assert "the embedding matrix is missing" in message
 
 
-def test_the_no_data_dialog_stays_short_when_nothing_was_rejected(ns):
+def test_the_no_data_dialog_and_the_answer_pane_give_the_dashboards_next_step(ns, tmp_path):
+    """Ask on an empty library says what the opening message says: the next step."""
     warnings = []
     ns["messagebox"].showwarning = lambda title, message: warnings.append((title, message))
+    (tmp_path / "a.mp4").write_bytes(b"")
     app = _busy_app(ns)
     app.df = None
+    app.videos_dir = str(tmp_path)
     app._index_problem = None
+    hint = ns["_next_step_hint"](str(tmp_path), 0)
 
     ns["ask_question"](app)
 
-    assert warnings == [("No Data", "Process videos first!")]
+    assert hint.startswith("1 video found")
+    assert warnings == [("No Data", hint)]
+    assert app.response_text.text == hint
 
 
 # ── starting Ollama ────────────────────────────────────────────────────────

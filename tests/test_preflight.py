@@ -536,7 +536,19 @@ def test_everything_present_passes(fake_ollama, tools, monkeypatch, capsys):
     monkeypatch.setenv("OLLAMA_URL", url)
 
     assert preflight.main() == 0
-    assert "missing" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "missing" not in out
+    assert out.splitlines()[-1] == "Ready: everything checked is in place."
+
+
+def test_the_last_line_names_what_is_missing(fake_ollama, tools, monkeypatch, capsys):
+    url, installed = fake_ollama
+    installed.append("nomic-embed-text:latest")
+    monkeypatch.setenv("OLLAMA_URL", url)      # no ffmpeg is installed either
+
+    assert preflight.main() == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "Missing: ffmpeg, model qwen2.5:1.5b. The fixes are listed above.")
 
 
 def test_missing_model_is_named_with_its_pull_command(fake_ollama, tools, monkeypatch, capsys):
