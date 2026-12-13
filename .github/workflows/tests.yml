@@ -47,6 +47,7 @@ jobs:
           cache: 'pip'
           cache-dependency-path: |
             requirements.txt
+            requirements-web.txt
             requirements-dev.txt
 
       # The full runtime dependency set is installed here, so a dependency

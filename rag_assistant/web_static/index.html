@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Teaching Assistant</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><h1>RAG Teaching Assistant</h1><p>Everything stays on this computer.</p></header>
+<main>
+  <section id="lectures">
+    <h2>1. Lectures</h2>
+    <input type="file" id="file" accept=".mp4,.avi,.mkv,.mov,video/*">
+    <button id="upload-button" type="button">Upload</button>
+    <progress id="upload-progress" max="100" value="0" hidden></progress>
+    <p id="upload-message" role="status"></p>
+    <ul id="video-list"></ul>
+    <button id="process-button" type="button">Process videos</button>
+    <progress id="job-progress" max="1" value="0" hidden></progress>
+    <p id="job-message" role="status"></p>
+    <p id="index-message"></p>
+  </section>
+  <section id="ask">
+    <h2>2. Ask</h2>
+    <form id="ask-form">
+      <input type="text" id="question" maxlength="2000" placeholder="Ask about the lectures" autocomplete="off">
+      <button id="ask-button" type="submit">Ask</button>
+    </form>
+    <p id="ask-message" role="status"></p>
+    <div id="answer" hidden>
+      <p id="answer-text"></p>
+      <p id="sources"></p>
+    </div>
+  </section>
+  <section id="player" hidden>
+    <h2>3. Watch</h2>
+    <p id="now-playing"></p>
+    <video id="video" controls preload="metadata"></video>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
