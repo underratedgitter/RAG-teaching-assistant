@@ -22,6 +22,10 @@ videos/
 audios/
 jsons/
 
+# Web app: accounts and courses database, and the folders of every course after the first
+/webapp.db
+/courses/
+
 # IDE
 .vscode/
 .idea/
