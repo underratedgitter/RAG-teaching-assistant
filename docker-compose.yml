@@ -1,0 +1,62 @@
+# The web app plus Ollama, all on this computer.
+#
+#   docker compose up -d --build
+#   docker compose exec ollama ollama pull nomic-embed-text
+#   docker compose exec ollama ollama pull qwen2.5:1.5b
+#
+# then open http://127.0.0.1:8000/. For an NVIDIA GPU add the override:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+# See docs/INSTALL.md.
+name: rag-teaching-assistant
+
+services:
+  ollama:
+    image: ollama/ollama:${OLLAMA_TAG:-latest}
+    restart: unless-stopped
+    # No ports: only the app, on the compose network, talks to Ollama.
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  app:
+    build: .
+    image: rag-teaching-assistant:local
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      # Any setting in the README's table can be set here, for example:
+      # WHISPER_MODEL: small
+      # WHISPER_LANGUAGE: auto
+      # ANSWER_MODEL: qwen2.5:1.5b
+    # Published on this computer only: the app has no sign-in.
+    ports:
+      - "127.0.0.1:${RAG_PORT:-8000}:8000"
+    volumes:
+      - library:/data
+      - whisper:/cache
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  # videos, audio, transcripts and the index
+  library:
+  # Whisper weights, downloaded once on the first transcription
+  whisper:
+  # Ollama models
+  ollama:

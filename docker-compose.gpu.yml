@@ -1,0 +1,26 @@
+# Adds an NVIDIA GPU to both services. Needs the NVIDIA Container Toolkit on the
+# host (docs/INSTALL.md). Use it on top of the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  app:
+    image: rag-teaching-assistant:gpu
+    build:
+      args:
+        WITH_CUDA: "1"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,0 +1,24 @@
+# Keep lecture media, local state, secrets and history out of the build context.
+.git
+.github
+.venv
+venv
+.env
+.env.*
+videos
+audios
+jsons
+.embed_cache
+chunks.json
+embedding_matrix.npy
+embedding_matrix.meta.json
+.sync_state
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.vscode
+.idea
+.DS_Store
+tests
+docs
