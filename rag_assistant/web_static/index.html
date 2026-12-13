@@ -9,12 +9,34 @@
 <body>
 <header><h1>RAG Teaching Assistant</h1><p>Everything stays on this computer.</p></header>
 <main>
+  <section id="login-section" hidden>
+    <h2>Sign in</h2>
+    <form id="login-form">
+      <label>Username <input type="text" id="login-user" maxlength="64" autocomplete="username"></label>
+      <label>Password <input type="password" id="login-password" maxlength="1024" autocomplete="current-password"></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <p id="login-message" role="status"></p>
+  </section>
+  <div id="app" hidden>
+  <section id="courses">
+    <label>Course <select id="course"></select></label>
+    <span id="who"></span>
+    <button id="logout-button" type="button" hidden>Sign out</button>
+    <form id="course-form" hidden>
+      <input type="text" id="course-title" maxlength="200" placeholder="New course title" autocomplete="off">
+      <button type="submit">Create course</button>
+    </form>
+    <p id="course-message" role="status"></p>
+  </section>
   <section id="lectures">
     <h2>1. Lectures</h2>
-    <input type="file" id="file" accept=".mp4,.avi,.mkv,.mov,video/*">
-    <button id="upload-button" type="button">Upload</button>
-    <progress id="upload-progress" max="100" value="0" hidden></progress>
-    <p id="upload-message" role="status"></p>
+    <div id="upload-tools">
+      <input type="file" id="file" accept=".mp4,.avi,.mkv,.mov,video/*">
+      <button id="upload-button" type="button">Upload</button>
+      <progress id="upload-progress" max="100" value="0" hidden></progress>
+      <p id="upload-message" role="status"></p>
+    </div>
     <ul id="video-list"></ul>
     <button id="process-button" type="button">Process videos</button>
     <progress id="job-progress" max="1" value="0" hidden></progress>
@@ -38,6 +60,19 @@
     <p id="now-playing"></p>
     <video id="video" controls preload="metadata"></video>
   </section>
+  <section id="people" hidden>
+    <h2>Students in this course</h2>
+    <ul id="student-list"></ul>
+    <select id="student-pick"></select>
+    <button id="enroll-button" type="button">Enroll</button>
+    <form id="user-form">
+      <input type="text" id="user-name" maxlength="64" placeholder="New student's username" autocomplete="off">
+      <input type="password" id="user-password" maxlength="128" placeholder="Password (10 or more characters)" autocomplete="new-password">
+      <button type="submit">Create student</button>
+    </form>
+    <p id="people-message" role="status"></p>
+  </section>
+  </div>
 </main>
 <script src="/static/app.js"></script>
 </body>

@@ -14,4 +14,6 @@ progress { display: block; width: 100%; margin: .5rem 0; }
 .warning { color: #8a5a00; }
 .time { background: none; border: none; color: #0b57d0; text-decoration: underline; padding: 0; }
 .source { margin-right: .5rem; }
+#courses form, #user-form { margin-top: .5rem; }
+#who { margin: 0 .5rem; }
 video { width: 100%; max-height: 70vh; background: #000; }
