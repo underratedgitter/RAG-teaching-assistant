@@ -240,6 +240,21 @@ Upload lecture videos, press Process videos to watch the three stages progress, 
 
 It is built to be reachable only from the machine it runs on: the server binds to `127.0.0.1` (the [Docker image](docs/INSTALL.md#docker) sets `RAG_WEB_HOST=0.0.0.0` inside the container, and compose publishes the port on `127.0.0.1` only), requests with any other Host are refused (DNS rebinding), and so are POSTs carrying another site's Origin. Uploads take a bare file name only (no folders, hidden names or device names), one of `.mp4 .avi .mkv .mov`, whose first bytes must match that container, under the size limit; they are written to a temporary file and renamed into `videos/`, and never overwrite. A video is played by its lecture number, resolved on the server from the audio the pipeline made, so no request names a path. Browsers play `.mp4` best; a `.mkv` or `.avi` may not play in every browser.
 
+#### Courses and accounts
+
+Lectures belong to courses. The library folder itself is the first course; each course you create from the page gets its own folder, `courses/<id>/`, with its own videos, transcripts and index, so a question is answered only from that course's lectures. Only one course processes at a time. Courses, accounts and sessions are kept in `webapp.db` (SQLite) in the library folder.
+
+Accounts are off by default: one person, no sign-in, as before. To turn them on:
+
+```bash
+python webapp.py create-user NAME --role instructor      # asks for the password; run once per account
+RAG_ACCOUNTS=1 python webapp.py
+```
+
+An instructor can use every course and, from the page, create courses, add student accounts and enroll them. A student sees only the courses they are enrolled in and can read the lectures, ask questions and play videos there. Nobody can sign themselves up; `create-user NAME` (no `--role`) makes a student. `RAG_ACCOUNTS` must be `0` or `1`, and the app will not start with accounts on and no instructor.
+
+Passwords are 10-128 characters, stored as salted scrypt hashes (N=2^15, r=8, p=3). A session is a random token in an HttpOnly, SameSite=Strict cookie, stored only as its SHA-256, lasting 8 hours and ended by signing out, by changing the password (`POST /api/me/password`) or by deleting the account. Every request other than GET must also carry the session's CSRF token in the `X-CSRF-Token` header, which the page does for you. Five wrong passwords for a username lock it for 15 minutes (which also means anyone who can reach the server can lock an account out for that long), and at most four password checks run at once. If you delete `webapp.db`, delete `courses/` too: course numbers start again and would pick up the old folders. The server still listens on `127.0.0.1` only, over plain HTTP, so the cookie is not marked Secure; do not put it behind a public address without HTTPS in front.
+
 Every stage is resumable. Each skips work it has already done, so adding a
 lecture later does not re-process the library — and output is written to a
 temporary file and renamed into place, so an interrupted run leaves no
@@ -269,6 +284,9 @@ video_to_mp3.py       `python video_to_mp3.py`: runs the ingest stage (the launc
 mp3_to_json.py        `python mp3_to_json.py`: runs the transcribe stage
 preprocess_json.py    `python preprocess_json.py`: runs the index stage
 rag_assistant/web.py       the web app: FastAPI backend (uploads, progress, questions, video serving)
+rag_assistant/access.py    optional accounts: sign-in, roles, CSRF, courses and enrollment routes
+rag_assistant/store.py     the web app's SQLite database (users, sessions, courses, enrollments)
+rag_assistant/passwords.py scrypt password hashing
 rag_assistant/web_static/ its page, script and style
 webapp.py             `python webapp.py`: serves the web app on 127.0.0.1
 Dockerfile            the web app as a container image (ffmpeg included; Ollama is a separate service)
