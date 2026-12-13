@@ -63,6 +63,16 @@ Any variable in the README's [Settings](../README.md#settings) table goes under 
 
 The image itself sets `RAG_LIBRARY=/data` and `RAG_WEB_HOST=0.0.0.0` (listen on all of the container's interfaces so the published port reaches it). Leave those alone; the Host and Origin checks that protect the app still apply.
 
+### Sign-in for a shared computer
+
+By default there are no accounts. To use the course and sign-in features (README: [Web app](../README.md#web-app)), create an instructor inside the container, then switch accounts on:
+
+```bash
+docker compose exec app python webapp.py create-user NAME --role instructor   # asks for the password
+```
+
+Add `RAG_ACCOUNTS: "1"` under `environment:` for `app` and run `docker compose up -d`. The accounts are stored in the `library` volume. The port stays published on this computer only.
+
 ### Updating
 
 ```bash
