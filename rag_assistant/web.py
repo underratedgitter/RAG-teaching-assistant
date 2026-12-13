@@ -20,15 +20,17 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import answer
+from . import answer, passwords
+from .access import Access, create_user_command
 from .config import PARTIAL_FAILURE
 from .media import VIDEO_EXTENSIONS, is_video
+from .store import DB_NAME, DEFAULT_COURSE, Store
 
 HOST = "127.0.0.1"
 STATIC_DIR = Path(__file__).parent / "web_static"
@@ -285,18 +287,53 @@ class Library:
         return names
 
 
+class Libraries:
+    """The Library of each course, made on first use.
+
+    The default course is the library folder itself; every other course has
+    its own folder, courses/<id>/, with its own videos, transcripts and index.
+    Only one course processes at a time: a run is heavy on the machine.
+    """
+
+    def __init__(self, root, make_library):
+        self._root = Path(root).resolve()
+        self._make_library = make_library
+        self._libraries = {}
+        self._lock = threading.Lock()
+
+    def get(self, course_id):
+        with self._lock:
+            if course_id not in self._libraries:
+                folder = self._root if course_id == DEFAULT_COURSE else self._root / "courses" / str(course_id)
+                folder.mkdir(parents=True, exist_ok=True)
+                self._libraries[course_id] = self._make_library(folder)
+            return self._libraries[course_id]
+
+    def start_processing(self, lib):
+        """Begin processing `lib`; "elsewhere" when another course is being processed."""
+        with self._lock:
+            if any(other is not lib and other.job.running() for other in self._libraries.values()):
+                return "elsewhere"
+            return lib.start_processing()
+
+
 def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=answer.new_session,
-               scripts=None):
+               scripts=None, accounts=False, scrypt_n=passwords.N):
     """The web app serving the library in `library`.
 
     `session_factory` makes the requests session used to reach Ollama, and
     `scripts` is the (path, label) list of stages to run; both exist so the
-    tests can stand in for Ollama and the heavy stages.
+    tests can stand in for Ollama and the heavy stages. `accounts` turns on
+    sign-in, roles and per-course access (see access.py); `scrypt_n` is the
+    password hashing cost, lowered by tests only.
     """
     scripts = scripts or [(SCRIPT_DIR / script, label) for script, label in STAGES]
-    lib = Library(library, max_upload_bytes, session_factory, scripts)
+    libraries = Libraries(
+        library, lambda folder: Library(folder, max_upload_bytes, session_factory, scripts))
+    access = Access(Store(Path(library).resolve() / DB_NAME), accounts, libraries.get, scrypt_n)
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.library = lib
+    app.state.library = libraries.get(DEFAULT_COURSE)
+    app.state.access = access
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -322,8 +359,12 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    @app.get("/api/status")
-    def status():
+    # The lecture routes serve the default course at /api/... and any course at
+    # /api/courses/<id>/...; access.reader and access.writer decide who may.
+    lectures = APIRouter()
+
+    @lectures.get("/status")
+    def status(lib: Library = Depends(access.reader)):
         index = lib.index
         return {
             "videos": lib.video_listing(),
@@ -333,8 +374,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             "max_upload_bytes": lib.max_upload_bytes,
         }
 
-    @app.post("/api/videos", status_code=201)
-    async def upload(request: Request, name: str):
+    @lectures.post("/videos", status_code=201)
+    async def upload(request: Request, name: str, lib: Library = Depends(access.writer)):
         name = check_video_name(name)
         declared = request.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > lib.max_upload_bytes:
@@ -354,17 +395,19 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             lib.release_upload(name)
         return {"name": name, "size": size}
 
-    @app.post("/api/process", status_code=202)
-    def process():
-        result = lib.start_processing()
+    @lectures.post("/process", status_code=202)
+    def process(lib: Library = Depends(access.writer)):
+        result = libraries.start_processing(lib)
+        if result == "elsewhere":
+            raise HTTPException(409, "Another course is being processed; wait for it to finish.")
         if result == "empty":
             raise HTTPException(409, "Upload a video first.")
         if result == "busy":
             raise HTTPException(409, "Videos are uploading or already processing.")
         return lib.job.snapshot()
 
-    @app.post("/api/ask")
-    def ask(body: Question):
+    @lectures.post("/ask")
+    def ask(body: Question, request: Request, lib: Library = Depends(access.reader)):
         question = body.question.strip()
         if not question:
             raise HTTPException(422, "Type a question first.")
@@ -385,16 +428,19 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             "answer": result.text,
             "low_relevance": result.low_relevance,
             "sources_line": result.sources_line,
-            "sources": _sources(lib, result.rows),
+            "sources": _sources(lib, result.rows, request.url.path.removesuffix("/ask")),
         }
 
-    @app.get("/api/videos/{number}")
-    def video(number: int):
+    @lectures.get("/videos/{number}")
+    def video(number: int, lib: Library = Depends(access.reader)):
         path = lib.video_for(number)
         if path is None:
             raise HTTPException(404, "That video is not available.")
         return FileResponse(path, media_type=MEDIA_TYPES[path.suffix.lower()])
 
+    app.include_router(lectures, prefix="/api")
+    app.include_router(lectures, prefix="/api/courses/{course_id:int}")
+    app.include_router(access.router(), prefix="/api")
     return app
 
 
@@ -428,7 +474,7 @@ def _seconds(value):
     return max(0.0, seconds) if math.isfinite(seconds) else 0.0
 
 
-def _sources(lib, rows):
+def _sources(lib, rows, api_prefix="/api"):
     """The passages the answer drew on, each with where to play it."""
     sources = []
     for row in rows:
@@ -443,24 +489,37 @@ def _sources(lib, rows):
             "title": str(row.get("title", "")),
             "start": start,
             "end": end,
-            "video_url": f"/api/videos/{number}" if has_video else None,
+            "video_url": f"{api_prefix}/videos/{number}" if has_video else None,
         })
     return sources[:SOURCE_LIMIT]
 
 
-def main():
-    """Serve the library on the loopback address; the script entry point."""
-    import uvicorn
+def main(argv=None):
+    """Serve the library on the loopback address; the script entry point.
 
+    `create-user` instead adds an account (see access.py). Accounts are
+    switched on with RAG_ACCOUNTS=1.
+    """
+    argv = sys.argv[1:] if argv is None else argv
     root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
+    if argv[:1] == ["create-user"]:
+        sys.exit(create_user_command(argv[1:], root))
     try:
         port = int(os.environ.get("RAG_WEB_PORT", "8000"))
         upload_mb = int(os.environ.get("MAX_UPLOAD_MB", "2048"))
         if not (1 <= port <= 65535 and upload_mb >= 1):
             raise ValueError
-    except ValueError:
-        print("[ERROR] RAG_WEB_PORT must be a port number (1-65535) and MAX_UPLOAD_MB a "
-              "whole number of megabytes, 1 or more.", file=sys.stderr)
+        accounts = {"": False, "0": False, "1": True}[os.environ.get("RAG_ACCOUNTS", "")]
+    except (ValueError, KeyError):
+        print("[ERROR] RAG_WEB_PORT must be a port number (1-65535), MAX_UPLOAD_MB a "
+              "whole number of megabytes, 1 or more, and RAG_ACCOUNTS 0 or 1.", file=sys.stderr)
         sys.exit(1)
+    if accounts and not Store(Path(root) / DB_NAME).has_instructor():
+        print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
+              "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
+        sys.exit(1)
+    import uvicorn
+
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(create_app(root, upload_mb * 1024 * 1024), host=HOST, port=port, log_level="warning")
+    uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts),
+                host=HOST, port=port, log_level="warning")

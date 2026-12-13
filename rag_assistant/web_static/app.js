@@ -6,16 +6,35 @@ const $ = (id) => document.getElementById(id);
 const POLL_MS = 1000;
 let polling = null;
 let uploading = false;
+let csrf = "";        // the sign-in's security token; empty when accounts are off
+let user = null;
+let accounts = false;
+let courseId = null;
+
+// The lecture routes of the course on show.
+const base = () => "/api/courses/" + courseId;
 
 async function api(path, options) {
-  const response = await fetch(path, options);
+  const headers = Object.assign({}, options && options.headers);
+  if (csrf) { headers["X-CSRF-Token"] = csrf; }
+  const response = await fetch(path, Object.assign({}, options, { headers }));
   let body = null;
   try { body = await response.json(); } catch (e) { /* no JSON body */ }
   if (!response.ok) {
     const detail = body && body.detail;
-    throw new Error(typeof detail === "string" ? detail : "The request failed (" + response.status + ").");
+    const error = new Error(typeof detail === "string" ? detail : "The request failed (" + response.status + ").");
+    error.status = response.status;
+    throw error;
   }
   return body;
+}
+
+// A session that ended (or never began) goes back to the sign-in form.
+function signedOut() {
+  clearInterval(polling);
+  polling = null;
+  $("app").hidden = true;
+  $("login-section").hidden = false;
 }
 
 function show(id, text, kind) {
@@ -69,7 +88,7 @@ function renderStatus(status) {
 
 async function refresh() {
   try {
-    const running = renderStatus(await api("/api/status"));
+    const running = renderStatus(await api(base() + "/status"));
     if (running && polling === null) {
       polling = setInterval(refresh, POLL_MS);
     } else if (!running && polling !== null) {
@@ -77,6 +96,7 @@ async function refresh() {
       polling = null;
     }
   } catch (e) {
+    if (e.status === 401) { signedOut(); return; }
     show("job-message", e.message, "error");
   }
 }
@@ -84,7 +104,8 @@ async function refresh() {
 function sendFile(file) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", "/api/videos?name=" + encodeURIComponent(file.name));
+    request.open("POST", base() + "/videos?name=" + encodeURIComponent(file.name));
+    if (csrf) { request.setRequestHeader("X-CSRF-Token", csrf); }
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) { $("upload-progress").value = (100 * event.loaded) / event.total; }
     };
@@ -121,7 +142,7 @@ async function upload() {
 
 async function process() {
   try {
-    await api("/api/process", { method: "POST" });
+    await api(base() + "/process", { method: "POST" });
   } catch (e) {
     show("job-message", e.message, "error");
     return;
@@ -131,7 +152,7 @@ async function process() {
 
 function play(number, seconds) {
   const video = $("video");
-  const url = "/api/videos/" + encodeURIComponent(number);
+  const url = base() + "/videos/" + encodeURIComponent(number);
   $("player").hidden = false;
   $("now-playing").textContent = "Video " + number + " from " + formatTime(seconds);
   const start = () => { video.currentTime = seconds; video.play().catch(() => { /* the user can press play */ }); };
@@ -198,7 +219,7 @@ async function ask(event) {
   show("ask-message", "Thinking...");
   $("answer").hidden = true;
   try {
-    const reply = await api("/api/ask", {
+    const reply = await api(base() + "/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question }),
@@ -214,7 +235,162 @@ async function ask(event) {
   $("ask-button").disabled = false;
 }
 
+async function login(event) {
+  event.preventDefault();
+  try {
+    await api("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("login-user").value, password: $("login-password").value }),
+    });
+    location.reload();
+  } catch (e) {
+    show("login-message", e.message, "error");
+  }
+}
+
+async function logout() {
+  try { await api("/api/logout", { method: "POST" }); } catch (e) { /* signed out already */ }
+  location.reload();
+}
+
+function option(value, label) {
+  const element = document.createElement("option");
+  element.value = value;
+  element.textContent = label;
+  return element;
+}
+
+async function loadCourses(select) {
+  const courses = await api("/api/courses");
+  const picker = $("course");
+  picker.replaceChildren(...courses.map((course) => option(course.id, course.title)));
+  const none = courses.length === 0;
+  $("lectures").hidden = none;
+  $("ask").hidden = none;
+  show("course-message", none ? "You are not enrolled in any course yet." : "");
+  if (none) { courseId = null; return; }
+  picker.value = String(select || courses[0].id);
+  await chooseCourse();
+}
+
+async function chooseCourse() {
+  courseId = $("course").value;
+  clearInterval(polling);
+  polling = null;
+  $("answer").hidden = true;
+  $("player").hidden = true;
+  $("video").removeAttribute("src");
+  show("ask-message", "");
+  show("upload-message", "");
+  await Promise.all([refresh(), loadPeople()]);
+}
+
+async function createCourse(event) {
+  event.preventDefault();
+  try {
+    const course = await api("/api/courses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: $("course-title").value }),
+    });
+    $("course-title").value = "";
+    await loadCourses(course.id);
+  } catch (e) {
+    show("course-message", e.message, "error");
+  }
+}
+
+async function loadPeople() {
+  const visible = accounts && user.role === "instructor";
+  $("people").hidden = !visible;
+  if (!visible) { return; }
+  try {
+    const [enrolled, everyone] = await Promise.all([
+      api(base() + "/students"), api("/api/users")]);
+    const list = $("student-list");
+    list.replaceChildren();
+    for (const student of enrolled) {
+      const item = document.createElement("li");
+      item.textContent = student.username + " ";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => changeEnrollment("DELETE", student.id));
+      item.appendChild(remove);
+      list.appendChild(item);
+    }
+    const here = new Set(enrolled.map((student) => student.id));
+    const others = everyone.filter((person) => person.role === "student" && !here.has(person.id));
+    $("student-pick").replaceChildren(...others.map((person) => option(person.id, person.username)));
+    $("enroll-button").disabled = others.length === 0;
+  } catch (e) {
+    show("people-message", e.message, "error");
+  }
+}
+
+async function changeEnrollment(method, studentId) {
+  try {
+    await api(base() + "/students/" + encodeURIComponent(studentId), { method });
+    show("people-message", "");
+  } catch (e) {
+    show("people-message", e.message, "error");
+  }
+  await loadPeople();
+}
+
+async function createStudent(event) {
+  event.preventDefault();
+  try {
+    await api("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("user-name").value, password: $("user-password").value, role: "student" }),
+    });
+    $("user-name").value = "";
+    $("user-password").value = "";
+    show("people-message", "Student created: now enroll them in this course.");
+    await loadPeople();
+  } catch (e) {
+    show("people-message", e.message, "error");
+  }
+}
+
+async function start() {
+  try {
+    const me = await api("/api/me");
+    accounts = me.accounts;
+    csrf = me.csrf_token;
+    user = me.user;
+  } catch (e) {
+    show("login-message", e.message, "error");
+    $("login-section").hidden = false;
+    return;
+  }
+  if (!user) { $("login-section").hidden = false; return; }
+  const instructor = user.role === "instructor";
+  $("app").hidden = false;
+  $("who").textContent = accounts ? user.username + " (" + user.role + ")" : "";
+  $("logout-button").hidden = !accounts;
+  $("course-form").hidden = !instructor;
+  $("upload-tools").hidden = !instructor;
+  $("process-button").hidden = !instructor;
+  try {
+    await loadCourses();
+  } catch (e) {
+    if (e.status === 401) { signedOut(); } else { show("course-message", e.message, "error"); }
+  }
+}
+
+$("login-form").addEventListener("submit", login);
+$("logout-button").addEventListener("click", logout);
+$("course").addEventListener("change", chooseCourse);
+$("course-form").addEventListener("submit", createCourse);
+$("enroll-button").addEventListener("click", () => {
+  if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
+});
+$("user-form").addEventListener("submit", createStudent);
 $("upload-button").addEventListener("click", upload);
 $("process-button").addEventListener("click", process);
 $("ask-form").addEventListener("submit", ask);
-refresh();
+start();
