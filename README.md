@@ -224,6 +224,19 @@ print(reply.text, reply.sources_line)                # raises answer.AnswerError
 
 Importing these modules reads the settings from the environment, so check them first with `rag_assistant.preflight.check_config()`, as the scripts do.
 
+### Web app
+
+A browser version of the dashboard, for this computer only:
+
+```bash
+pip install -r requirements-web.txt     # FastAPI and uvicorn; the dashboard does not need them
+python webapp.py                        # then open http://127.0.0.1:8000/
+```
+
+Upload lecture videos, press Process videos to watch the three stages progress, ask a question, and click a timestamp in the answer or in Sources to play that video from that moment. It works on the current folder's library, or on the folder in `RAG_LIBRARY`; `RAG_WEB_PORT` (default 8000) and `MAX_UPLOAD_MB` (default 2048) change the port and the size limit.
+
+It is built to be reachable only from the machine it runs on: the server binds to `127.0.0.1`, requests with any other Host are refused (DNS rebinding), and so are POSTs carrying another site's Origin. Uploads take a bare file name only (no folders, hidden names or device names), one of `.mp4 .avi .mkv .mov`, whose first bytes must match that container, under the size limit; they are written to a temporary file and renamed into `videos/`, and never overwrite. A video is played by its lecture number, resolved on the server from the audio the pipeline made, so no request names a path. Browsers play `.mp4` best; a `.mkv` or `.avi` may not play in every browser.
+
 Every stage is resumable. Each skips work it has already done, so adding a
 lecture later does not re-process the library — and output is written to a
 temporary file and renamed into place, so an interrupted run leaves no
@@ -252,6 +265,9 @@ rag_assistant/media.py       the one list of video extensions
 video_to_mp3.py       `python video_to_mp3.py`: runs the ingest stage (the launchers and dashboard call these)
 mp3_to_json.py        `python mp3_to_json.py`: runs the transcribe stage
 preprocess_json.py    `python preprocess_json.py`: runs the index stage
+rag_assistant/web.py       the web app: FastAPI backend (uploads, progress, questions, video serving)
+rag_assistant/web_static/ its page, script and style
+webapp.py             `python webapp.py`: serves the web app on 127.0.0.1
 dashboard.py          Tkinter UI (lite mode): buttons, cancel and progress; asks via rag_assistant.answer
 preflight.py          `python preflight.py`, the check the launchers run (same module as rag_assistant.preflight)
 media.py              the old import name for rag_assistant.media
@@ -263,6 +279,7 @@ Makefile              make start / make check
 tests/                pipeline, dashboard, audio and crash-safety tests
 tests/_pipeline.py    shared loader compiling script definitions in isolation
 requirements.txt      runtime dependencies
+requirements-web.txt  adds FastAPI and uvicorn for the web app
 requirements-dev.txt  adds the pinned test and lint tools CI uses
 project_blueprint.txt older design notes (predates the pickle-free storage)
 ```
