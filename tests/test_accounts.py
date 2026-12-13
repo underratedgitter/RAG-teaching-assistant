@@ -5,6 +5,8 @@ Passwords are hashed with a tiny scrypt cost here so the suite stays quick;
 the first password tests use the real parameters.
 """
 import sqlite3
+import threading
+import time
 
 import pytest
 
@@ -187,6 +189,7 @@ def test_an_unknown_course_is_not_found(library, tmp_path):
 
     assert client.get("/api/courses/99/status").status_code == 404
     assert client.get("/api/courses/abc/status").status_code == 404
+    assert client.get("/api/courses/" + "9" * 30 + "/status").status_code == 404
     assert not (library / "courses" / "99").exists()
 
 
@@ -341,6 +344,53 @@ def test_the_throttle_cannot_be_made_to_grow_without_end(monkeypatch):
     assert len(throttle._failures) <= 50
 
 
+def test_spraying_other_usernames_cannot_unlock_a_locked_one(monkeypatch):
+    monkeypatch.setattr(access, "_THROTTLE_KEYS", 50)
+    throttle = access._Throttle()
+    for _ in range(access.LOGIN_FAILURES):
+        throttle.fail("teacher")
+
+    for number in range(500):
+        throttle.fail(f"user{number}")
+
+    assert throttle.wait("teacher") > 0
+
+
+def test_a_flood_of_locked_usernames_does_not_unlock_any(monkeypatch):
+    monkeypatch.setattr(access, "_THROTTLE_KEYS", 5)
+    throttle = access._Throttle()
+    for number in range(5):
+        for _ in range(access.LOGIN_FAILURES):
+            throttle.fail(f"user{number}")
+
+    throttle.fail("late")
+
+    assert all(throttle.wait(f"user{number}") > 0 for number in range(5))
+    assert len(throttle._failures) == 5
+
+
+def test_only_a_few_password_checks_run_at_once(site, monkeypatch):
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def slow_verify(password, stored):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return False
+
+    monkeypatch.setattr(passwords, "verify_password", slow_verify)
+    threads = [threading.Thread(target=site.app.state.access._verify, args=("x", "y")) for _ in range(16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert peak[0] == access.HASHES_AT_ONCE
+
+
 # ── CSRF ────────────────────────────────────────────────────────────────────
 
 def test_a_signed_in_post_without_the_csrf_token_is_refused(site, teacher):
@@ -487,6 +537,7 @@ def test_deleting_a_user_ends_their_sessions(site, teacher, student):
 def test_an_instructor_cannot_delete_themselves(site, teacher):
     assert teacher.delete(f"/api/users/{site.teacher_id}").status_code == 409
     assert teacher.delete("/api/users/9999").status_code == 404
+    assert teacher.delete("/api/users/" + "9" * 30).status_code == 404
 
 
 def test_enrolling_lists_and_removes_students(site, teacher):
@@ -504,6 +555,9 @@ def test_only_students_in_real_courses_can_be_enrolled(site, teacher):
     assert teacher.put(f"/api/courses/{course}/students/{site.teacher_id}").status_code == 404
     assert teacher.put(f"/api/courses/{course}/students/9999").status_code == 404
     assert teacher.put(f"/api/courses/99/students/{site.student_id}").status_code == 404
+    assert teacher.put(f"/api/courses/{course}/students/" + "9" * 30).status_code == 404
+    assert teacher.put(f"/api/courses/{'9' * 30}/students/{site.student_id}").status_code == 404
+    assert teacher.get(f"/api/courses/{'9' * 30}/students").status_code == 404
 
 
 def test_changing_a_password_ends_the_other_sessions_and_needs_the_old_one(site):

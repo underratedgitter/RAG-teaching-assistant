@@ -16,6 +16,7 @@ DB_NAME = "webapp.db"
 ROLES = ("instructor", "student")
 DEFAULT_COURSE = 1      # the library folder itself; later courses live in courses/<id>/
 SESSION_SECONDS = 8 * 3600
+_ID_LIMIT = 2 ** 63     # SQLite integers end here; a larger id from a request names nothing
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -82,6 +83,8 @@ class Store:
             raise UserExists(username) from None
 
     def user(self, user_id):
+        if not 0 < user_id < _ID_LIMIT:
+            return None
         with self._db() as db:
             return _user(db.execute(
                 "SELECT id, username, role FROM users WHERE id = ?", (user_id,)).fetchone())
@@ -105,6 +108,8 @@ class Store:
                 "SELECT 1 FROM users WHERE role = 'instructor' LIMIT 1").fetchone() is not None
 
     def delete_user(self, user_id):
+        if not 0 < user_id < _ID_LIMIT:
+            return False
         with self._db() as db:
             return db.execute("DELETE FROM users WHERE id = ?", (user_id,)).rowcount == 1
 
@@ -148,6 +153,8 @@ class Store:
             return db.execute("INSERT INTO courses (title) VALUES (?)", (title,)).lastrowid
 
     def course(self, course_id):
+        if not 0 < course_id < _ID_LIMIT:
+            return None
         with self._db() as db:
             row = db.execute("SELECT id, title FROM courses WHERE id = ?", (course_id,)).fetchone()
         return None if row is None else {"id": row[0], "title": row[1]}

@@ -41,6 +41,7 @@ _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
 LOGIN_FAILURES = 5          # wrong passwords for one username ...
 LOGIN_WINDOW = 15 * 60      # ... within this many seconds lock it for the rest of the window
 _THROTTLE_KEYS = 10_000     # the most usernames remembered at once
+HASHES_AT_ONCE = 4          # password checks running at the same moment
 
 
 class Credentials(BaseModel):
@@ -96,13 +97,20 @@ class _Throttle:
             return max(1, int(failures[0] + LOGIN_WINDOW - self._clock()) + 1)
 
     def fail(self, key):
+        key = key.lower()
         with self._lock:
-            if len(self._failures) >= _THROTTLE_KEYS:
-                for old in list(self._failures):
-                    self._recent(old)
+            if key not in self._failures and len(self._failures) >= _THROTTLE_KEYS:
+                self._make_room()
                 if len(self._failures) >= _THROTTLE_KEYS:
-                    self._failures.clear()
-            self._failures.setdefault(key.lower(), deque()).append(self._clock())
+                    return      # all full of locked usernames: those stay locked, a new one goes unrecorded
+            self._failures.setdefault(key, deque()).append(self._clock())
+
+    def _make_room(self):
+        """Forget expired failures, then usernames that are not locked; never a locked one."""
+        for key in list(self._failures):
+            failures = self._recent(key)
+            if failures is not None and len(failures) < LOGIN_FAILURES:
+                del self._failures[key]
 
     def clear(self, key):
         with self._lock:
@@ -121,6 +129,8 @@ class Access:
         self.library_for = library_for
         self._scrypt_n = scrypt_n
         self._throttle = _Throttle()
+        # One scrypt check holds 32 MiB; a spray of logins must not hold one per worker thread.
+        self._hashing = threading.BoundedSemaphore(HASHES_AT_ONCE)
         # Checked against when the username is unknown, so a miss costs as much as a hit.
         self._decoy = passwords.hash_password(secrets.token_urlsafe(16), scrypt_n)
 
@@ -140,6 +150,10 @@ class Access:
             if not secrets.compare_digest(sent.encode("utf-8"), csrf.encode("utf-8")):
                 raise HTTPException(403, "The security token is missing or wrong: reload the page.")
         return user, token, csrf
+
+    def _verify(self, password, stored):
+        with self._hashing:
+            return passwords.verify_password(password, stored)
 
     def user(self, request: Request):
         return self._session(request)[0]
@@ -221,7 +235,7 @@ class Access:
             raise HTTPException(429, "Too many wrong passwords: try again later.",
                                 headers={"Retry-After": str(wait)})
         found = self.store.credentials(body.username)
-        correct = passwords.verify_password(body.password, found[1] if found else self._decoy)
+        correct = self._verify(body.password, found[1] if found else self._decoy)
         if not (found and correct):
             self._throttle.fail(body.username)
             raise HTTPException(401, "Wrong username or password.")
@@ -241,7 +255,7 @@ class Access:
     def _change_password(self, body: PasswordChange, request: Request):
         user, token, _ = self._session(request)
         _, stored = self.store.credentials(user["username"])
-        if not passwords.verify_password(body.current, stored):
+        if not self._verify(body.current, stored):
             raise HTTPException(403, "The current password is wrong.")
         try:
             passwords.check_strength(body.new)
