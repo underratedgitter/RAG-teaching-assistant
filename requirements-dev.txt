@@ -1,4 +1,5 @@
-# Test and lint tools CI installs, alongside the runtime dependencies.
--r requirements.txt
+# Test and lint tools CI installs, alongside the runtime and web app dependencies.
+-r requirements-web.txt
+httpx==0.29.0
 pytest==9.2.0
 ruff==0.17.4

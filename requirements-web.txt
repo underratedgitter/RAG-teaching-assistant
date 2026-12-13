@@ -1,0 +1,4 @@
+# Extra dependencies for the web app (webapp.py); the pipeline and dashboard do not need them.
+-r requirements.txt
+fastapi>=0.168.0,<1
+uvicorn>=0.56.0,<1
