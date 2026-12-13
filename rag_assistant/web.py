@@ -453,14 +453,18 @@ def main():
     import uvicorn
 
     root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
+    # Only the container sets this: it must listen on all its interfaces for the
+    # published port to reach it, and compose publishes that port on 127.0.0.1.
+    host = os.environ.get("RAG_WEB_HOST", HOST)
     try:
         port = int(os.environ.get("RAG_WEB_PORT", "8000"))
         upload_mb = int(os.environ.get("MAX_UPLOAD_MB", "2048"))
-        if not (1 <= port <= 65535 and upload_mb >= 1):
+        if not (1 <= port <= 65535 and upload_mb >= 1 and host):
             raise ValueError
     except ValueError:
-        print("[ERROR] RAG_WEB_PORT must be a port number (1-65535) and MAX_UPLOAD_MB a "
-              "whole number of megabytes, 1 or more.", file=sys.stderr)
+        print("[ERROR] RAG_WEB_PORT must be a port number (1-65535), MAX_UPLOAD_MB a "
+              "whole number of megabytes, 1 or more, and RAG_WEB_HOST an address to listen on.",
+              file=sys.stderr)
         sys.exit(1)
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(create_app(root, upload_mb * 1024 * 1024), host=HOST, port=port, log_level="warning")
+    uvicorn.run(create_app(root, upload_mb * 1024 * 1024), host=host, port=port, log_level="warning")

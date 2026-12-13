@@ -664,6 +664,51 @@ def test_a_symlinked_video_is_not_served(library, tmp_path):
 
 # ── the entry point ─────────────────────────────────────────────────────────
 
+@pytest.fixture
+def served(monkeypatch, tmp_path):
+    """What main() hands to uvicorn, with no server started."""
+    import uvicorn
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: calls.append(options))
+    monkeypatch.setenv("RAG_LIBRARY", str(tmp_path))
+    return calls
+
+
+def test_the_server_listens_on_the_loopback_address_unless_told_otherwise(served, monkeypatch):
+    monkeypatch.delenv("RAG_WEB_HOST", raising=False)
+
+    web.main()
+
+    assert served[0]["host"] == "127.0.0.1"
+
+
+def test_a_container_can_bind_all_its_interfaces(served, monkeypatch):
+    monkeypatch.setenv("RAG_WEB_HOST", "0.0.0.0")
+
+    web.main()
+
+    assert served[0]["host"] == "0.0.0.0"
+
+
+def test_an_empty_bind_address_stops_the_server_with_a_sentence(served, monkeypatch, capsys):
+    monkeypatch.setenv("RAG_WEB_HOST", "")
+
+    with pytest.raises(SystemExit) as stop:
+        web.main()
+
+    assert stop.value.code == 1
+    assert "RAG_WEB_HOST" in capsys.readouterr().err
+    assert served == []
+
+
+def test_a_foreign_host_name_is_still_refused_when_bound_to_all_interfaces(tmp_path):
+    # The container binds 0.0.0.0, so the Host check is what keeps a page on
+    # another site (DNS rebinding) away from it.
+    app = web.create_app(tmp_path)
+    client = TestClient(app, base_url="http://localhost")
+
+    assert client.get("/api/status", headers={"host": "192.168.1.5:8000"}).status_code == 400
+
 @pytest.mark.parametrize("variable,value", [
     ("RAG_WEB_PORT", "eighty"), ("RAG_WEB_PORT", "0"), ("RAG_WEB_PORT", "70000"),
     ("MAX_UPLOAD_MB", "lots"), ("MAX_UPLOAD_MB", "0"),
