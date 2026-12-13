@@ -9,11 +9,13 @@ posting to localhost). Stages run as the same scripts the window runs, as
 subprocesses working in the library folder.
 """
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import threading
+import unicodedata
 from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -92,6 +94,11 @@ def check_video_name(name):
     return name
 
 
+def _name_key(name):
+    """The name as a case-insensitive, normalising disk (macOS, Windows) would see it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
@@ -133,10 +140,10 @@ class Job:
     def _run(self, on_finished):
         try:
             state, message = self._run_stages()
+            if state == "done":
+                on_finished()
         except Exception as e:  # whatever goes wrong, the run must end rather than stay "running"
             state, message = "failed", f"{self.snapshot()['stage'] or 'The run'} stopped: {e}"
-        if state == "done":
-            on_finished()
         self._set(state=state, message=message)
 
     def _run_stages(self):
@@ -197,16 +204,25 @@ class Library:
             self.index_problem = str(e)
 
     def claim_upload(self, name):
-        """Reserve a name for an upload; False if it is taken or a run is under way."""
+        """Reserve a name for an upload: "" if granted, else why it was refused.
+
+        Names are compared the way a case-insensitive disk would, so two
+        uploads can never be given the same file.
+        """
+        key = _name_key(name)
         with self._lock:
-            if name in self._uploading or self.job.running():
-                return False
-            self._uploading.add(name)
-            return True
+            if self.job.running():
+                return "Videos are processing; upload when they are done."
+            if key in self._uploading:
+                return "A video with that name is being uploaded."
+            if any(_name_key(entry.name) == key for entry in self.videos.iterdir()):
+                return "A video with that name is already uploaded."
+            self._uploading.add(key)
+            return ""
 
     def release_upload(self, name):
         with self._lock:
-            self._uploading.discard(name)
+            self._uploading.discard(_name_key(name))
 
     def start_processing(self):
         """Begin processing; "busy", "empty" or "started"."""
@@ -222,6 +238,15 @@ class Library:
             entry for entry in self.videos.iterdir()
             if is_video(entry.name) and entry.is_file() and not entry.is_symlink()
         )
+
+    def video_listing(self):
+        listing = []
+        for entry in self.video_files():
+            try:
+                listing.append({"name": entry.name, "size": entry.stat().st_size})
+            except OSError:
+                continue    # removed since it was listed
+        return listing
 
     def video_for(self, number):
         """The file of lecture `number`, found from the audio the pipeline made.
@@ -301,7 +326,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     def status():
         index = lib.index
         return {
-            "videos": [{"name": f.name, "size": f.stat().st_size} for f in lib.video_files()],
+            "videos": lib.video_listing(),
             "chunks": 0 if index is None else len(index.df),
             "index_problem": lib.index_problem,
             "job": lib.job.snapshot(),
@@ -314,11 +339,10 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         declared = request.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > lib.max_upload_bytes:
             raise HTTPException(413, "That file is larger than the upload limit.")
+        refusal = lib.claim_upload(name)
+        if refusal:
+            raise HTTPException(409, refusal)
         dest = lib.videos / name
-        if dest.exists():
-            raise HTTPException(409, "A video with that name is already uploaded.")
-        if not lib.claim_upload(name):
-            raise HTTPException(409, "That name is being uploaded, or videos are processing.")
         partial = lib.videos / f".{name}.partial"
         try:
             size = await _receive(request, partial, lib.max_upload_bytes, Path(name).suffix.lower())
@@ -379,7 +403,7 @@ async def _receive(request, partial, limit, extension):
     check = SIGNATURES[extension]
     head = b""
     size = 0
-    with open(partial, "wb") as out:
+    with open(partial, "xb") as out:
         async for chunk in request.stream():
             if len(head) < SIGNATURE_BYTES:
                 head += chunk[: SIGNATURE_BYTES - len(head)]
@@ -398,9 +422,10 @@ async def _receive(request, partial, limit, extension):
 
 def _seconds(value):
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
     except (TypeError, ValueError, OverflowError):
         return 0.0
+    return max(0.0, seconds) if math.isfinite(seconds) else 0.0
 
 
 def _sources(lib, rows):

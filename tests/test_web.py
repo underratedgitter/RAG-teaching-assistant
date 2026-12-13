@@ -301,12 +301,26 @@ def test_uploading_the_same_name_twice_does_not_overwrite(client, library):
     assert (library / "videos" / "lecture.mp4").read_bytes() == MP4
 
 
-def test_a_name_already_being_uploaded_is_refused(library, tmp_path):
+@pytest.mark.parametrize("other", ["LECTURE.mp4", "Lecture.MP4", "lecture.mp4"])
+def test_a_name_that_differs_only_in_case_is_the_same_video(client, other):
+    # On macOS and Windows these are one file; two of them must never be written at once.
+    upload(client)
+
+    assert upload(client, other).status_code == 409
+
+
+def test_a_name_that_differs_only_in_unicode_form_is_the_same_video(client):
+    assert upload(client, "caf\u00e9.mp4").status_code == 201
+    assert upload(client, "cafe\u0301.mp4").status_code == 409
+
+
+@pytest.mark.parametrize("other", ["lecture.mp4", "LECTURE.MP4"])
+def test_a_name_already_being_uploaded_is_refused(library, tmp_path, other):
     app = web.create_app(library, scripts=_stages(tmp_path), session_factory=_FakeOllama)
-    app.state.library.claim_upload("lecture.mp4")
+    assert app.state.library.claim_upload("lecture.mp4") == ""
 
     refused = TestClient(app, base_url="http://localhost").post(
-        "/api/videos", params={"name": "lecture.mp4"}, content=MP4)
+        "/api/videos", params={"name": other}, content=MP4)
 
     assert refused.status_code == 409
 
@@ -438,6 +452,22 @@ def test_processing_picks_up_the_index_it_wrote(library, tmp_path):
     assert client.get("/api/status").json()["chunks"] == 1
 
 
+def test_a_run_ends_even_if_reading_the_new_index_goes_wrong(library, tmp_path, monkeypatch):
+    client = make_client(library, tmp_path)
+    upload(client)
+
+    def broken(root):
+        raise MemoryError("out of memory")
+
+    monkeypatch.setattr(web.answer, "load_index", broken)
+    client.post("/api/process")
+    job = wait_for_job(client)
+
+    assert job["state"] == "failed"
+    assert "out of memory" in job["message"]
+    assert upload(client, "again.mp4").status_code == 201
+
+
 def test_a_stage_that_cannot_start_fails_the_run(library, tmp_path, monkeypatch):
     client = make_client(library, tmp_path, scripts=[(tmp_path / "x.py", "Gone")])
     upload(client)
@@ -481,6 +511,19 @@ def test_asking_returns_the_answer_and_where_to_watch(indexed):
     assert "Video 1" in body["sources_line"]
     assert body["sources"][0] == {
         "number": "1", "title": "Intro", "start": 0.0, "end": 30.0, "video_url": "/api/videos/1"}
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -5, "soon"])
+def test_a_timestamp_that_is_not_a_finite_time_does_not_break_the_answer(library, tmp_path, bad):
+    _write_index(library)
+    chunks = json.loads((library / "chunks.json").read_text(encoding="utf-8"))
+    chunks["chunks"][0]["start"] = bad
+    (library / "chunks.json").write_text(json.dumps(chunks), encoding="utf-8")
+
+    reply = make_client(library, tmp_path).post("/api/ask", json={"question": "q"})
+
+    assert reply.status_code == 200
+    assert reply.json()["sources"][0]["start"] == 0.0
 
 
 def test_a_source_with_no_video_file_has_no_link(indexed, library):
