@@ -22,6 +22,8 @@ Running it again is quick: dependencies are reinstalled only when `requirements.
 
 **Your first five minutes.** The window tells you the next step as it opens. With nothing in the library: click **Upload Videos**, choose one or more recordings, then **Process Videos** (the first run downloads the Whisper weights and transcribes, so it is slow once). When the status bar shows chunks indexed, type a question and click **Ask**. Next launch it opens straight to Ask.
 
+Prefer containers, a GPU or a step-by-step guide for your system? See [docs/INSTALL.md](docs/INSTALL.md): Docker (`docker compose up -d --build`, with an Ollama service), native macOS, Linux and Windows, and NVIDIA GPU setup for both.
+
 On Windows, double-click `start.bat` or run the PowerShell twin of the launcher, which makes the same checks (Python 3.11–3.14 from python.org includes Tk; [ffmpeg](https://ffmpeg.org/) and [Ollama](https://ollama.com/download) installed first):
 
 ```powershell
@@ -158,6 +160,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `TOP_K` | `8` | whole number, 1-100 | chunks passed to the model as context |
 | `FALLBACK_K` | `3` | whole number, 1-100 | chunks used when nothing clears the threshold |
 | `RAG_NO_GUI` | unset | `0`, `1` | `1` makes `scripts/start.sh` (or `start.ps1`) set up and check everything, then exit without opening the window |
+| `RAG_WEB_HOST` | `127.0.0.1` | an address to listen on | the web app's bind address; only the Docker image changes it (see [INSTALL](docs/INSTALL.md#docker)) |
 | `RAG_AUTO_PULL` | unset | `0`, `1` | `1` lets `preflight.py` (and so the launcher) pull missing Ollama models without asking |
 | `CLEAR_ON_START` | unset | `0`, `1` | `1` wipes the derived work (audio, transcripts, embeddings) on launch, for a clean demo; `videos/` is kept |
 
@@ -235,7 +238,7 @@ python webapp.py                        # then open http://127.0.0.1:8000/
 
 Upload lecture videos, press Process videos to watch the three stages progress, ask a question, and click a timestamp in the answer or in Sources to play that video from that moment. It works on the current folder's library, or on the folder in `RAG_LIBRARY`; `RAG_WEB_PORT` (default 8000) and `MAX_UPLOAD_MB` (default 2048) change the port and the size limit.
 
-It is built to be reachable only from the machine it runs on: the server binds to `127.0.0.1`, requests with any other Host are refused (DNS rebinding), and so are POSTs carrying another site's Origin. Uploads take a bare file name only (no folders, hidden names or device names), one of `.mp4 .avi .mkv .mov`, whose first bytes must match that container, under the size limit; they are written to a temporary file and renamed into `videos/`, and never overwrite. A video is played by its lecture number, resolved on the server from the audio the pipeline made, so no request names a path. Browsers play `.mp4` best; a `.mkv` or `.avi` may not play in every browser.
+It is built to be reachable only from the machine it runs on: the server binds to `127.0.0.1` (the [Docker image](docs/INSTALL.md#docker) sets `RAG_WEB_HOST=0.0.0.0` inside the container, and compose publishes the port on `127.0.0.1` only), requests with any other Host are refused (DNS rebinding), and so are POSTs carrying another site's Origin. Uploads take a bare file name only (no folders, hidden names or device names), one of `.mp4 .avi .mkv .mov`, whose first bytes must match that container, under the size limit; they are written to a temporary file and renamed into `videos/`, and never overwrite. A video is played by its lecture number, resolved on the server from the audio the pipeline made, so no request names a path. Browsers play `.mp4` best; a `.mkv` or `.avi` may not play in every browser.
 
 Every stage is resumable. Each skips work it has already done, so adding a
 lecture later does not re-process the library — and output is written to a
@@ -268,6 +271,10 @@ preprocess_json.py    `python preprocess_json.py`: runs the index stage
 rag_assistant/web.py       the web app: FastAPI backend (uploads, progress, questions, video serving)
 rag_assistant/web_static/ its page, script and style
 webapp.py             `python webapp.py`: serves the web app on 127.0.0.1
+Dockerfile            the web app as a container image (ffmpeg included; Ollama is a separate service)
+docker-compose.yml    the app plus Ollama, with volumes and health checks, published on 127.0.0.1 only
+docker-compose.gpu.yml  override that adds an NVIDIA GPU to both services
+docs/INSTALL.md       install guide: Docker, macOS, Linux, Windows, NVIDIA GPU
 dashboard.py          Tkinter UI (lite mode): buttons, cancel and progress; asks via rag_assistant.answer
 preflight.py          `python preflight.py`, the check the launchers run (same module as rag_assistant.preflight)
 media.py              the old import name for rag_assistant.media
