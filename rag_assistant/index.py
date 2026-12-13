@@ -22,7 +22,11 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .config import DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE
+from . import vectorstore
+from .answer import normalise_matrix
+from .config import (
+    DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE, VECTOR_STORE,
+)
 
 # Batches in flight at once. Ollama serialises work internally, so a few is
 # plenty — this is about not leaving the GPU idle between requests.
@@ -171,6 +175,25 @@ def save_artifacts(df, corpus_id):
                     os.remove(path)
             except OSError:
                 pass
+
+
+def save_store(df, corpus_id):
+    """Bring the vector store in step with the files save_artifacts just wrote.
+
+    With VECTOR_STORE=sqlite it is rewritten from `df`. Otherwise one left
+    from an earlier run is removed, since it describes the old corpus. A crash
+    between the two leaves the old store whole, so it still answers, from the
+    old corpus, until the next run.
+    """
+    if VECTOR_STORE != "sqlite":
+        if os.path.exists(vectorstore.STORE_NAME):
+            os.remove(vectorstore.STORE_NAME)
+        return
+    matrix = normalise_matrix(np.vstack(df["embedding"].values))
+    vectorstore.write(
+        vectorstore.STORE_NAME, df.drop(columns="embedding").to_dict("records"), matrix,
+        corpus_id=corpus_id, model=EMBED_MODEL, document_prefix=DOCUMENT_PREFIX)
+
 
 def _make_session():
     """A session with retry logic and connection pooling.
@@ -460,6 +483,7 @@ def run():
 
     print("[*] Saving embeddings...")
     save_artifacts(df, corpus_id)
+    save_store(df, corpus_id)
 
     elapsed = time.time() - start_time
     print("\n[SUCCESS] Complete!")

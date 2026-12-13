@@ -18,8 +18,10 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 
-from . import preflight
-from .config import ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX
+from . import preflight, vectorstore
+from .config import (
+    ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, VECTOR_STORE,
+)
 
 
 # Raise TOP_K to give the model more context at the cost of a longer prompt;
@@ -301,6 +303,10 @@ class Index:
     df: pd.DataFrame
     matrix: np.ndarray
 
+    def scores(self, query):
+        """The cosine similarity of each chunk to a unit-length `query`."""
+        return self.matrix @ query
+
 
 class IndexRejected(Exception):
     """A saved index exists but cannot be trusted; the message says why."""
@@ -338,10 +344,42 @@ def normalise_matrix(matrix):
 def load_index(root):
     """The saved index in `root`, or None when none has been built yet.
 
-    Refuses anything that is not ours by raising IndexRejected. The corpus is
-    plain JSON plus a .npy matrix: nothing here unpickles, so a tampered
-    artifact cannot execute code. The matrix is the only copy of the vectors,
-    so it has to exist and it has to match.
+    With VECTOR_STORE=sqlite and a vector store in `root` (see vectorstore.py),
+    that is the index, with its vectors left in the file. Otherwise it is the
+    chunk file and matrix the index stage saved. Either way, anything that is
+    not ours is refused by raising IndexRejected.
+    """
+    if VECTOR_STORE == "sqlite":
+        path = os.path.join(root, vectorstore.STORE_NAME)
+        if os.path.exists(path):
+            try:
+                return vectorstore.read(path, EMBED_MODEL, DOCUMENT_PREFIX)
+            except vectorstore.StoreRejected as e:
+                raise IndexRejected(str(e))
+    return _load_files(root)
+
+
+def migrate_index(root):
+    """Copy the index saved as files in `root` into its vector store.
+
+    Returns the number of chunks copied, 0 when there is no index. The files
+    stay, so the window and VECTOR_STORE=files keep working.
+    """
+    index = _load_files(root)
+    if index is None:
+        return 0
+    vectorstore.write(
+        os.path.join(root, vectorstore.STORE_NAME), index.df.to_dict("records"), index.matrix,
+        corpus_id=index.df.attrs["corpus_id"], model=EMBED_MODEL, document_prefix=DOCUMENT_PREFIX)
+    return len(index.df)
+
+
+def _load_files(root):
+    """The index in the files the index stage saved, or None when there is none.
+
+    The corpus is plain JSON plus a .npy matrix: nothing here unpickles, so a
+    tampered artifact cannot execute code. The matrix is the only copy of the
+    vectors, so it has to exist and it has to match.
     """
     chunks_path = os.path.join(root, "chunks.json")
     matrix_path = os.path.join(root, "embedding_matrix.npy")
@@ -458,7 +496,7 @@ def ask(index, question, session, log=None):
         # reduces to a dot product — no per-query norm computation.
         q = np.asarray(q_embed, dtype=np.float32)
         qn = np.linalg.norm(q)
-        sims = index.matrix @ (q / (qn if qn else 1.0))
+        sims = index.scores(q / (qn if qn else 1.0))
 
         # argpartition is O(n); a full argsort was sorting every chunk to
         # read the top few. Selecting the largest k directly avoids a

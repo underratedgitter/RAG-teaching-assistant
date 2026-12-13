@@ -152,6 +152,7 @@ SETTINGS = (
     ("OLLAMA_URL", _url, False),
     ("EMBED_MODEL", _text, False),
     ("ANSWER_MODEL", _text, False),
+    ("VECTOR_STORE", _choice("files", "sqlite"), True),
     ("EMBED_CONCURRENCY", _integer(1, 32), False),
     ("SIMILARITY_THRESHOLD", _number(-1.0, 1.0), False),
     ("TOP_K", _integer(1, 100), False),

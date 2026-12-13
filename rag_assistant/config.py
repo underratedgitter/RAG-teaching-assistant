@@ -29,6 +29,11 @@ QUERY_PREFIX = (
     else ""
 )
 
+# Where the index is kept for search: "files" (chunks.json and a matrix held in
+# memory) or "sqlite" (also a vectors.db that is read a block at a time). See
+# vectorstore.py. A library with no vectors.db uses the files either way.
+VECTOR_STORE = os.environ.get("VECTOR_STORE", "files")
+
 # Stage exit code when some inputs failed but the rest were processed: the run
 # continues with what succeeded instead of stopping.
 PARTIAL_FAILURE = 2
