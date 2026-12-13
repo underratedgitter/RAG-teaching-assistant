@@ -502,17 +502,21 @@ def main(argv=None):
     """
     argv = sys.argv[1:] if argv is None else argv
     root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
+    # Only the container sets this: it must listen on all its interfaces for the
+    # published port to reach it, and compose publishes that port on 127.0.0.1.
+    host = os.environ.get("RAG_WEB_HOST", HOST)
     if argv[:1] == ["create-user"]:
         sys.exit(create_user_command(argv[1:], root))
     try:
         port = int(os.environ.get("RAG_WEB_PORT", "8000"))
         upload_mb = int(os.environ.get("MAX_UPLOAD_MB", "2048"))
-        if not (1 <= port <= 65535 and upload_mb >= 1):
+        if not (1 <= port <= 65535 and upload_mb >= 1 and host):
             raise ValueError
         accounts = {"": False, "0": False, "1": True}[os.environ.get("RAG_ACCOUNTS", "")]
     except (ValueError, KeyError):
         print("[ERROR] RAG_WEB_PORT must be a port number (1-65535), MAX_UPLOAD_MB a "
-              "whole number of megabytes, 1 or more, and RAG_ACCOUNTS 0 or 1.", file=sys.stderr)
+              "whole number of megabytes, 1 or more, RAG_ACCOUNTS 0 or 1, and RAG_WEB_HOST an "
+              "address to listen on.", file=sys.stderr)
         sys.exit(1)
     if accounts and not Store(Path(root) / DB_NAME).has_instructor():
         print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
@@ -522,4 +526,4 @@ def main(argv=None):
 
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")
     uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts),
-                host=HOST, port=port, log_level="warning")
+                host=host, port=port, log_level="warning")

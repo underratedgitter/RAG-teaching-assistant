@@ -99,3 +99,42 @@ jobs:
           RAG_NO_GUI: '1'
         shell: powershell
         run: ./scripts/start.ps1
+
+  # The container files: both compose files parse, the image builds (CPU and
+  # CUDA variants), and a started container serves the page and refuses a
+  # foreign Host. Ollama and the models are not needed for that, so nothing is
+  # downloaded beyond the build's own packages.
+  docker:
+    name: docker (build and smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate the compose files
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
+
+      - name: Build the image
+        run: docker build -t rag-teaching-assistant:ci .
+
+      - name: Build the CUDA image
+        run: docker build --build-arg WITH_CUDA=1 -t rag-teaching-assistant:ci-gpu .
+
+      - name: Start the container and check it answers
+        run: |
+          docker run -d --name rag -p 127.0.0.1:8000:8000 rag-teaching-assistant:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/status; then
+              echo
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8000/api/status)
+              test "$code" = 400
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs rag
+          exit 1
