@@ -121,10 +121,16 @@ class Launch:
         store = self._access.store
         if store.course(course) is None:
             raise HTTPException(404, "That course is not available.")
+        token = request.cookies.get(SESSION_COOKIE, "")
+        signed_in = store.session(token) if token else None
+        if signed_in and not signed_in[0]["username"].lower().startswith(LAUNCH_PREFIX):
+            # A link must not quietly swap a real account's session for the shared one.
+            raise HTTPException(409, f"You are signed in as {signed_in[0]['username']}. "
+                                     "Sign out first, or open the link in a private window.")
         user_id = self._launch_user(course)
         token, _ = store.open_session(user_id)
         response = RedirectResponse(f"/?{urlencode({'course': course})}", status_code=303)
-        _set_cookie(response, token, embed=bool(embed))
+        _set_cookie(response, token, bool(embed), self._access.secure_cookies)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -136,6 +142,7 @@ class Launch:
         if found is None:
             try:
                 user_id = store.create_user(name, LAUNCH_ONLY, "student")
+                store.enroll(course_id, user_id)
             except UserExists:     # another request made it first
                 found = store.credentials(name)
                 user_id = found[0]["id"]
@@ -143,15 +150,14 @@ class Launch:
             raise HTTPException(409, f"An account named {name} already exists; rename it to use launch links.")
         else:
             user_id = found[0]["id"]
-        store.enroll(course_id, user_id)
         return user_id
 
 
-def _set_cookie(response, token, embed):
+def _set_cookie(response, token, embed, secure):
     """The session cookie. Framed in another site it must be SameSite=None, Secure and Partitioned."""
     if not embed:
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
-                            httponly=True, samesite="strict")
+                            httponly=True, samesite="strict", secure=secure)
         return
     response.headers.append(
         "set-cookie",

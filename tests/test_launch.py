@@ -39,11 +39,13 @@ def site(library, tmp_path, embed=(MOODLE,), public=PUBLIC):
 
 
 def client(app, host="rag.example.edu"):
-    return TestClient(app, base_url=f"http://{host}")
+    # Secure cookies are only sent back over https, as in a browser.
+    scheme = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
+    return TestClient(app, base_url=f"{scheme}://{host}")
 
 
-def teacher_client(app):
-    teacher = client(app)
+def teacher_client(app, host="rag.example.edu"):
+    teacher = client(app, host)
     reply = teacher.post("/api/login", json={"username": "teacher", "password": PASSWORD})
     teacher.headers["X-CSRF-Token"] = reply.json()["csrf_token"]
     return teacher
@@ -329,3 +331,64 @@ def test_the_module_keeps_its_secret_out_of_links(library, tmp_path):
 
     assert SECRET not in link_path(app, course)
     assert launch_module.sign(SECRET, course, 1, False) != launch_module.sign(SECRET, course, 1, True)
+
+
+# -- found in review ----------------------------------------------------------
+
+def test_cookies_are_secure_when_the_public_address_is_https(library, tmp_path):
+    app = site(library, tmp_path)
+    course = make_course(teacher_client(app))
+
+    launch = client(app).get(link_path(app, course), follow_redirects=False).headers["set-cookie"]
+    login = client(app).post("/api/login", json={"username": "teacher", "password": PASSWORD}).headers["set-cookie"]
+
+    assert "Secure" in launch and "Secure" in login
+
+
+def test_cookies_work_over_plain_http_on_localhost(library, tmp_path):
+    app = site(library, tmp_path, public="http://localhost:8000", embed=())
+    course = make_course(teacher_client(app, "localhost:8000"))
+    path = teacher_client(app, "localhost:8000").get(f"/api/courses/{course}/launch-link").json()["url"]
+
+    reply = client(app, "localhost:8000").get(urlsplit(path).path + "?" + urlsplit(path).query, follow_redirects=False)
+
+    assert "secure" not in reply.headers["set-cookie"].lower()
+
+
+def test_a_link_does_not_replace_a_real_accounts_session(library, tmp_path):
+    app = site(library, tmp_path)
+    teacher = teacher_client(app)
+    course = make_course(teacher, "Biology")
+
+    reply = teacher.get(link_path(app, course), follow_redirects=False)
+
+    assert reply.status_code == 409 and "teacher" in reply.json()["detail"]
+    assert teacher.get("/api/me").json()["user"]["username"] == "teacher"
+
+
+def test_removing_the_launch_account_from_a_course_stays_removed(library, tmp_path):
+    app = site(library, tmp_path)
+    teacher = teacher_client(app)
+    course = make_course(teacher, "Biology")
+    path = link_path(app, course)
+    visitor = client(app)
+    visitor.get(path)
+    launch_user = visitor.get("/api/me").json()["user"]["id"]
+
+    app.state.access.store.unenroll(course, launch_user)
+
+    assert visitor.get(f"/api/courses/{course}/status").status_code == 404
+    client(app).get(path)
+    assert visitor.get(f"/api/courses/{course}/status").status_code == 404
+
+
+def test_writes_work_behind_a_proxy_that_rewrites_the_host(library, tmp_path):
+    app = site(library, tmp_path)
+    proxied = client(app, "127.0.0.1:8000")
+
+    reply = proxied.post("/api/login", json={"username": "teacher", "password": PASSWORD},
+                         headers={"Origin": PUBLIC})
+
+    assert reply.status_code == 200
+    assert proxied.post("/api/login", json={"username": "teacher", "password": PASSWORD},
+                        headers={"Origin": "https://evil.example.com"}).status_code == 403

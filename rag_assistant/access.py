@@ -144,8 +144,9 @@ class Access:
     `library_for(course_id)` gives the Library serving that course.
     """
 
-    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N):
+    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N, secure_cookies=False):
         self.store = store
+        self.secure_cookies = secure_cookies
         self.enabled = enabled
         self.library_for = library_for
         self._scrypt_n = scrypt_n
@@ -265,7 +266,7 @@ class Access:
         self._throttle.clear(body.username)
         token, csrf = self.store.open_session(found[0]["id"])
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
-                            httponly=True, samesite="strict")
+                            httponly=True, samesite="strict", secure=self.secure_cookies)
         response.headers["Cache-Control"] = "no-store"
         return {"user": found[0], "csrf_token": csrf}
 

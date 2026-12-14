@@ -260,8 +260,11 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     jobs = JobRunner(store, lambda course_id: libraries.get(course_id), scripts)
     libraries = Libraries(
         library, lambda folder, course_id: Library(folder, max_upload_bytes, session_factory, course_id, jobs))
-    access = Access(store, accounts, libraries.get, scrypt_n)
+    access = Access(store, accounts, libraries.get, scrypt_n,
+                    secure_cookies=bool(launch and launch.public_url.startswith("https://")))
     hosts = LOOPBACK_HOSTS | ({launch.host} if launch else set())
+    # Behind a proxy that rewrites Host, the browser's Origin is still the public address.
+    public_origins = {urlsplit(launch.public_url).netloc.lower()} if launch else set()
     ancestors = " ".join(launch.embed_origins) if launch and launch.embed_origins else "'none'"
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.library = libraries.get(DEFAULT_COURSE)
@@ -276,7 +279,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             return JSONResponse({"detail": "This app answers only on localhost."}, status_code=400)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD") and origin is not None:
-            if urlsplit(origin).netloc.lower() != host.lower():
+            if urlsplit(origin).netloc.lower() not in {host.lower(), *public_origins}:
                 return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
