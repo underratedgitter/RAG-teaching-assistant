@@ -242,7 +242,9 @@ It is built to be reachable only from the machine it runs on: the server binds t
 
 #### Courses and accounts
 
-Lectures belong to courses. The library folder itself is the first course; each course you create from the page gets its own folder, `courses/<id>/`, with its own videos, transcripts and index, so a question is answered only from that course's lectures. Only one course processes at a time. Courses, accounts and sessions are kept in `webapp.db` (SQLite) in the library folder.
+**The processing queue.** Press Process videos and the run is written to `webapp.db` before it starts, so it is not lost if the app stops. Runs go one after another (a run is heavy on the machine), oldest first: pressing it for a second course while another is processing queues it, and that course's page says how many runs are ahead. After a restart the page shows the last run's result, and a run that was cut off is put back in the queue and carries on where it stopped, because every stage skips work it has already done. A run that is cut off three times in a row is marked failed instead of looping; press Process videos to try again. The last 10 runs of each course are kept. An upload that was cut off leaves only a `.partial` file, which is deleted at the next start, so upload that video again.
+
+Lectures belong to courses. The library folder itself is the first course; each course you create from the page gets its own folder, `courses/<id>/`, with its own videos, transcripts and index, so a question is answered only from that course's lectures. Courses, accounts, sessions and the processing queue are kept in `webapp.db` (SQLite) in the library folder.
 
 Accounts are off by default: one person, no sign-in, as before. To turn them on:
 

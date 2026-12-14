@@ -1,4 +1,4 @@
-"""The web app's local database: users, sessions, courses and who is enrolled.
+"""The web app's local database: users, sessions, courses, enrollments and the job queue.
 
 One SQLite file in the library folder, standard library only. Each call opens
 its own short-lived connection, so the store is safe to use from the web
@@ -7,6 +7,7 @@ and session tokens are stored only as their SHA-256 digest, so a copy of the
 file yields neither.
 """
 import hashlib
+import json
 import secrets
 import sqlite3
 import time
@@ -40,7 +41,27 @@ CREATE TABLE IF NOT EXISTS enrollments (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     PRIMARY KEY (course_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
+    stage TEXT NOT NULL DEFAULT '',
+    stage_number INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    warnings TEXT NOT NULL DEFAULT '[]',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_by_course ON jobs (course_id, id);
 """
+
+
+MAX_ATTEMPTS = 3        # a run that is interrupted this many times is given up on
+KEEP_FINISHED_JOBS = 10     # per course; older finished runs are dropped
+_JOB_FIELDS = "id, course_id, state, stage, stage_number, done, total, message, warnings, attempts"
+_JOB_UPDATES = {"stage", "stage_number", "done", "total", "message", "warnings"}
 
 
 class UserExists(Exception):
@@ -49,6 +70,12 @@ class UserExists(Exception):
 
 def _digest(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _job(row):
+    return {"id": row[0], "course_id": row[1], "state": row[2], "stage": row[3],
+            "stage_number": row[4], "done": row[5], "total": row[6], "message": row[7],
+            "warnings": json.loads(row[8]), "attempts": row[9]}
 
 
 def _user(row):
@@ -188,3 +215,88 @@ class Store:
             return [_user(row) for row in db.execute(
                 "SELECT u.id, u.username, u.role FROM enrollments e JOIN users u ON u.id = e.user_id "
                 "WHERE e.course_id = ? ORDER BY u.username", (course_id,))]
+
+    # jobs: one processing run per course at a time, run one after another
+
+    def enqueue_job(self, course_id):
+        """Queue a run of a course; None when it already has one waiting or running."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")   # one writer decides, so two callers cannot both win
+            if db.execute("SELECT 1 FROM jobs WHERE course_id = ? AND state IN ('queued', 'running')",
+                          (course_id,)).fetchone():
+                return None
+            job_id = db.execute("INSERT INTO jobs (course_id, state, created_at) VALUES (?, 'queued', ?)",
+                                (course_id, time.time())).lastrowid
+            db.execute(
+                "DELETE FROM jobs WHERE course_id = ? AND state IN ('done', 'failed') AND id NOT IN "
+                "(SELECT id FROM jobs WHERE course_id = ? AND state IN ('done', 'failed') "
+                "ORDER BY id DESC LIMIT ?)", (course_id, course_id, KEEP_FINISHED_JOBS))
+            return job_id
+
+    def claim_job(self):
+        """Start the oldest queued run, unless one is running: its row, or None."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")   # one writer decides, so two callers cannot both win
+            if db.execute("SELECT 1 FROM jobs WHERE state = 'running'").fetchone():
+                return None
+            row = db.execute(f"SELECT {_JOB_FIELDS} FROM jobs WHERE state = 'queued' "
+                             "ORDER BY id LIMIT 1").fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE jobs SET state = 'running', attempts = attempts + 1, stage = '', "
+                       "stage_number = 0, done = 0, total = 0, message = '', warnings = '[]' WHERE id = ?", (row[0],))
+            return {**_job(row), "state": "running", "attempts": row[9] + 1, "warnings": []}
+
+    def update_job(self, job_id, **fields):
+        """Record progress of a running job; `warnings` is a list of strings."""
+        assert fields.keys() <= _JOB_UPDATES, fields
+        if "warnings" in fields:
+            fields["warnings"] = json.dumps(fields["warnings"])
+        with self._db() as db:
+            db.execute(f"UPDATE jobs SET {', '.join(f'{name} = ?' for name in fields)} "
+                       "WHERE id = ? AND state = 'running'", (*fields.values(), job_id))
+
+    def finish_job(self, job_id, state, message=""):
+        with self._db() as db:
+            db.execute("UPDATE jobs SET state = ?, message = ? WHERE id = ?", (state, message, job_id))
+
+    def recover_jobs(self):
+        """After a restart, put runs that were mid-way back in the queue.
+
+        Every stage skips work it has already done, so running one again
+        continues where it stopped. A run that has been interrupted
+        MAX_ATTEMPTS times is failed instead of looping forever.
+        """
+        with self._db() as db:
+            db.execute(
+                "UPDATE jobs SET state = 'failed', message = ? WHERE state = 'running' AND attempts >= ?",
+                (f"Stopped {MAX_ATTEMPTS} times before it finished. Press Process videos to try again.",
+                 MAX_ATTEMPTS))
+            db.execute("UPDATE jobs SET state = 'queued', message = 'Resumed after a restart.' "
+                       "WHERE state = 'running'")
+
+    def latest_job(self, course_id):
+        """The newest run of a course, with `ahead`: runs that must finish before it starts."""
+        with self._db() as db:
+            row = db.execute(f"SELECT {_JOB_FIELDS} FROM jobs WHERE course_id = ? ORDER BY id DESC LIMIT 1",
+                             (course_id,)).fetchone()
+            if row is None:
+                return None
+            job = _job(row)
+            job["ahead"] = 0
+            if job["state"] == "queued":
+                job["ahead"] = db.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running') AND id < ?",
+                    (job["id"],)).fetchone()[0]
+            return job
+
+    def claim_job_available(self):
+        """Whether a run is waiting and none is running, so a worker should start it."""
+        with self._db() as db:
+            return db.execute(
+                "SELECT 1 FROM jobs WHERE state = 'queued' AND NOT EXISTS "
+                "(SELECT 1 FROM jobs WHERE state = 'running') LIMIT 1").fetchone() is not None
+
+    def has_queued_jobs(self):
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").fetchone() is not None
