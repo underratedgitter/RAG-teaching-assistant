@@ -285,7 +285,8 @@ async function loadCourses(select) {
   $("ask").hidden = none;
   show("course-message", none ? "You are not enrolled in any course yet." : "");
   if (none) { courseId = null; return; }
-  picker.value = String(select || courses[0].id);
+  const wanted = select || Number(new URLSearchParams(location.search).get("course"));
+  picker.value = String(courses.some((course) => course.id === wanted) ? wanted : courses[0].id);
   await chooseCourse();
 }
 
@@ -318,6 +319,16 @@ async function setLanguage() {
       + "ones already transcribed keep their transcript.");
   } catch (e) {
     show("course-message", e.message, "error");
+  }
+}
+
+async function showLaunchLink() {
+  try {
+    const link = await api(base() + "/launch-link?days=30");
+    show("course-message", "Paste this into Moodle as a URL resource (works for 30 days): " + link.url);
+  } catch (e) {
+    show("course-message", e.message === "Not Found"
+      ? "Moodle links are off: see docs/MOODLE.md." : e.message, "error");
   }
 }
 
@@ -409,6 +420,7 @@ async function start() {
   $("logout-button").hidden = !accounts;
   $("course-form").hidden = !instructor;
   $("language-label").hidden = !instructor;
+  $("launch-button").hidden = !instructor;
   $("upload-tools").hidden = !instructor;
   $("process-button").hidden = !instructor;
   try {
@@ -423,6 +435,7 @@ $("logout-button").addEventListener("click", logout);
 $("course").addEventListener("change", chooseCourse);
 $("course-form").addEventListener("submit", createCourse);
 $("language").addEventListener("change", setLanguage);
+$("launch-button").addEventListener("click", showLaunchLink);
 $("enroll-button").addEventListener("click", () => {
   if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
 });

@@ -35,6 +35,7 @@ from .store import DB_NAME, DEFAULT_COURSE, ROLES, SESSION_SECONDS, Store, UserE
 SESSION_COOKIE = "rag_session"
 CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD")
+LAUNCH_PREFIX = "moodle-course-"      # accounts made by launch links (launch.py); not for people
 LOCAL_USER = {"id": None, "username": "", "role": "instructor"}
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
@@ -86,6 +87,8 @@ def check_username(username):
     if not _USERNAME.fullmatch(username):
         raise ValueError("A username is 3 to 64 letters, digits, dots, dashes or underscores, "
                          "starting with a letter or digit.")
+    if username.lower().startswith(LAUNCH_PREFIX):
+        raise ValueError(f"Usernames starting with {LAUNCH_PREFIX} are reserved for launch links.")
     return username
 
 
@@ -141,8 +144,9 @@ class Access:
     `library_for(course_id)` gives the Library serving that course.
     """
 
-    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N):
+    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N, secure_cookies=False):
         self.store = store
+        self.secure_cookies = secure_cookies
         self.enabled = enabled
         self.library_for = library_for
         self._scrypt_n = scrypt_n
@@ -262,7 +266,7 @@ class Access:
         self._throttle.clear(body.username)
         token, csrf = self.store.open_session(found[0]["id"])
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
-                            httponly=True, samesite="strict")
+                            httponly=True, samesite="strict", secure=self.secure_cookies)
         response.headers["Cache-Control"] = "no-store"
         return {"user": found[0], "csrf_token": csrf}
 
