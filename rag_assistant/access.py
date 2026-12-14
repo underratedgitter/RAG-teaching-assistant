@@ -35,6 +35,7 @@ from .store import DB_NAME, DEFAULT_COURSE, ROLES, SESSION_SECONDS, Store, UserE
 SESSION_COOKIE = "rag_session"
 CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD")
+LAUNCH_PREFIX = "moodle-course-"      # accounts made by launch links (launch.py); not for people
 LOCAL_USER = {"id": None, "username": "", "role": "instructor"}
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
@@ -86,6 +87,8 @@ def check_username(username):
     if not _USERNAME.fullmatch(username):
         raise ValueError("A username is 3 to 64 letters, digits, dots, dashes or underscores, "
                          "starting with a letter or digit.")
+    if username.lower().startswith(LAUNCH_PREFIX):
+        raise ValueError(f"Usernames starting with {LAUNCH_PREFIX} are reserved for launch links.")
     return username
 
 

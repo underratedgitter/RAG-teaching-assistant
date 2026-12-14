@@ -28,6 +28,7 @@ from . import answer, passwords, vectorstore
 from .access import Access, create_user_command
 from .config import VECTOR_STORE
 from .jobs import JobRunner
+from .launch import LaunchSettings
 from .media import VIDEO_EXTENSIONS, is_video
 from .store import DB_NAME, DEFAULT_COURSE, Store
 
@@ -243,14 +244,16 @@ class Libraries:
 
 
 def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=answer.new_session,
-               scripts=None, accounts=False, scrypt_n=passwords.N):
+               scripts=None, accounts=False, scrypt_n=passwords.N, launch=None):
     """The web app serving the library in `library`.
 
     `session_factory` makes the requests session used to reach Ollama, and
     `scripts` is the (path, label) list of stages to run; both exist so the
     tests can stand in for Ollama and the heavy stages. `accounts` turns on
     sign-in, roles and per-course access (see access.py); `scrypt_n` is the
-    password hashing cost, lowered by tests only.
+    password hashing cost, lowered by tests only. `launch` is a LaunchSettings
+    (launch.py) that opens the app to signed links from another site; without
+    it the app answers only on the loopback address and refuses to be framed.
     """
     scripts = scripts or [(SCRIPT_DIR / script, label) for script, label in STAGES]
     store = Store(Path(library).resolve() / DB_NAME)
@@ -258,6 +261,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     libraries = Libraries(
         library, lambda folder, course_id: Library(folder, max_upload_bytes, session_factory, course_id, jobs))
     access = Access(store, accounts, libraries.get, scrypt_n)
+    hosts = LOOPBACK_HOSTS | ({launch.host} if launch else set())
+    ancestors = " ".join(launch.embed_origins) if launch and launch.embed_origins else "'none'"
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.library = libraries.get(DEFAULT_COURSE)
     app.state.access = access
@@ -267,7 +272,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     async def local_only(request: Request, call_next):
         host = request.headers.get("host", "")
         hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
-        if hostname.lower() not in LOOPBACK_HOSTS:
+        if hostname.lower() not in hosts:
             return JSONResponse({"detail": "This app answers only on localhost."}, status_code=400)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD") and origin is not None:
@@ -276,9 +281,10 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
+        if ancestors == "'none'":
+            response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; media-src 'self'; frame-ancestors 'none'")
+            f"default-src 'self'; media-src 'self'; frame-ancestors {ancestors}")
         return response
 
     @app.get("/")
@@ -367,6 +373,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     app.include_router(lectures, prefix="/api")
     app.include_router(lectures, prefix="/api/courses/{course_id:int}")
     app.include_router(access.router(), prefix="/api")
+    if launch:
+        app.include_router(launch.build(access).router(), prefix="/api")
     return app
 
 
@@ -442,6 +450,47 @@ def migrate_index_command(root, only_missing=False):
     return code
 
 
+def launch_settings_from_environment(port):
+    """The LaunchSettings the environment asks for, or None; ValueError if it is set up wrongly."""
+    secret = os.environ.get("RAG_LAUNCH_SECRET", "")
+    if not secret:
+        return None
+    origins = os.environ.get("RAG_EMBED_ORIGINS", "").replace(",", " ").split()
+    return LaunchSettings(secret, os.environ.get("RAG_PUBLIC_URL", f"http://{HOST}:{port}"), origins)
+
+
+def launch_link_command(argv, root):
+    """`python webapp.py launch-link COURSE_ID [--days N] [--embed]`; the exit code."""
+    args = list(argv)
+    embed = "--embed" in args
+    args = [arg for arg in args if arg != "--embed"]
+    days = 30
+    if "--days" in args:
+        at = args.index("--days")
+        try:
+            days = int(args[at + 1])
+        except (IndexError, ValueError):
+            days = 0
+        del args[at:at + 2]
+    if len(args) != 1 or not args[0].isdigit():
+        print("usage: python webapp.py launch-link COURSE_ID [--days N] [--embed]", file=sys.stderr)
+        return 2
+    try:
+        settings = launch_settings_from_environment(os.environ.get("RAG_WEB_PORT", "8000"))
+        if settings is None:
+            raise ValueError("Set RAG_LAUNCH_SECRET first (and RAG_PUBLIC_URL, the address people use).")
+        if embed and not settings.embed_origins:
+            raise ValueError("--embed needs RAG_EMBED_ORIGINS, the site that will frame the page.")
+        course = Store(Path(root) / DB_NAME).course(int(args[0]))
+        if course is None:
+            raise ValueError("There is no such course.")
+        print(settings.build(Access(Store(Path(root) / DB_NAME), True, None)).url(course["id"], days, embed))
+    except ValueError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     """Serve the library on the loopback address; the script entry point.
 
@@ -458,6 +507,8 @@ def main(argv=None):
         sys.exit(create_user_command(argv[1:], root))
     if argv[:1] == ["migrate-index"]:
         sys.exit(migrate_index_command(root))
+    if argv[:1] == ["launch-link"]:
+        sys.exit(launch_link_command(argv[1:], root))
     try:
         port = int(os.environ.get("RAG_WEB_PORT", "8000"))
         upload_mb = int(os.environ.get("MAX_UPLOAD_MB", "2048"))
@@ -473,11 +524,20 @@ def main(argv=None):
         print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
               "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
         sys.exit(1)
+    try:
+        launch = launch_settings_from_environment(port)
+    except ValueError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        sys.exit(1)
+    if launch and not accounts:
+        print("[ERROR] RAG_LAUNCH_SECRET needs RAG_ACCOUNTS=1: a launch link signs in as an account.",
+              file=sys.stderr)
+        sys.exit(1)
     if VECTOR_STORE == "sqlite":
         # Libraries indexed before the store existed keep answering: copy each index in once.
         migrate_index_command(root, only_missing=True)
     import uvicorn
 
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts),
+    uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts, launch=launch),
                 host=host, port=port, log_level="warning")
