@@ -14,6 +14,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     RAG_LIBRARY=/data \
     RAG_WEB_HOST=0.0.0.0 \
+    VECTOR_STORE=sqlite \
     HF_HOME=/cache/huggingface \
     LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
 

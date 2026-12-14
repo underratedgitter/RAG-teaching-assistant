@@ -60,3 +60,8 @@ def test_the_build_context_leaves_out_media_secrets_and_history():
 
 def test_every_service_has_a_healthcheck():
     assert all("healthcheck:" in block for block in services(COMPOSE).values())
+
+
+def test_the_image_keeps_each_course_index_in_the_sqlite_vector_store():
+    # vectors.db is stdlib sqlite3 in the course folder on the library volume: no extra service or download.
+    assert re.search(r"^\s+VECTOR_STORE=sqlite\b", DOCKERFILE, re.MULTILINE)

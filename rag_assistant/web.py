@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import answer, passwords, vectorstore
 from .access import Access, create_user_command
+from .config import VECTOR_STORE
 from .jobs import JobRunner
 from .media import VIDEO_EXTENSIONS, is_video
 from .store import DB_NAME, DEFAULT_COURSE, Store
@@ -419,12 +420,17 @@ def _sources(lib, rows, api_prefix="/api"):
     return sources[:SOURCE_LIMIT]
 
 
-def migrate_index_command(root):
-    """Copy the index of the library and of each course into its vector store; the exit code."""
+def migrate_index_command(root, only_missing=False):
+    """Copy the index of the library and of each course into its vector store; the exit code.
+
+    With `only_missing`, a folder that already has a store is left alone.
+    """
     root = Path(root)
     folders = [root, *sorted(path for path in (root / "courses").glob("*") if path.is_dir())]
     code = 0
     for folder in folders:
+        if only_missing and (folder / vectorstore.STORE_NAME).exists():
+            continue
         try:
             chunks = answer.migrate_index(folder)
         except answer.IndexRejected as e:
@@ -467,6 +473,9 @@ def main(argv=None):
         print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
               "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
         sys.exit(1)
+    if VECTOR_STORE == "sqlite":
+        # Libraries indexed before the store existed keep answering: copy each index in once.
+        migrate_index_command(root, only_missing=True)
     import uvicorn
 
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")

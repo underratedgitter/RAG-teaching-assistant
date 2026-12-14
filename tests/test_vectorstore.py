@@ -353,3 +353,69 @@ def test_the_migrate_command_reports_an_index_it_cannot_trust(root, monkeypatch,
 
     assert stop.value.code == 1
     assert "matrix" in capsys.readouterr().err
+
+
+# -- per course, and on startup -----------------------------------------------
+
+def _serve(root, monkeypatch):
+    """Run web.main up to the point where it would start listening."""
+    monkeypatch.setenv("RAG_LIBRARY", str(root))
+    monkeypatch.setattr(web, "VECTOR_STORE", "sqlite")
+    started = []
+    monkeypatch.setitem(__import__("sys").modules, "uvicorn", type("U", (), {
+        "run": staticmethod(lambda app, **kwargs: started.append(app))}))
+    web.main([])
+    return started
+
+
+def test_starting_the_app_copies_libraries_indexed_before_the_store_existed(root, monkeypatch):
+    course = root / "courses" / "2"
+    course.mkdir(parents=True)
+    write_files(root)
+    write_files(course, CHUNKS[:2], MATRIX[:2])
+
+    assert len(_serve(root, monkeypatch)) == 1
+
+    assert answer.load_index(root).df.shape[0] == 4
+    assert answer.load_index(course).df.shape[0] == 2
+    assert (root / vectorstore.STORE_NAME).exists() and (course / vectorstore.STORE_NAME).exists()
+
+
+def test_starting_the_app_leaves_an_existing_store_alone(root, monkeypatch):
+    write_files(root)
+    write_store(root)
+    before = (root / vectorstore.STORE_NAME).stat().st_mtime_ns
+
+    _serve(root, monkeypatch)
+
+    assert (root / vectorstore.STORE_NAME).stat().st_mtime_ns == before
+
+
+def test_starting_the_app_with_an_untrusted_index_still_serves(root, monkeypatch, capsys):
+    write_files(root)
+    (root / "embedding_matrix.npy").write_bytes(b"junk")
+
+    assert len(_serve(root, monkeypatch)) == 1
+    assert "matrix" in capsys.readouterr().err
+
+
+def test_each_course_answers_from_its_own_store_only(root, tmp_path):
+    from fastapi.testclient import TestClient
+    from test_web import _FakeOllama, _stages
+
+    db = web.Store(root / web.DB_NAME)
+    second = db.create_course("Second")
+    course = root / "courses" / str(second)
+    course.mkdir(parents=True)
+    write_files(root)                                   # 4 chunks
+    write_files(course, CHUNKS[:1], MATRIX[:1])         # 1 chunk
+    web.migrate_index_command(root)
+    for folder in (root, course):                       # only the stores can answer now
+        (folder / "chunks.json").unlink()
+        (folder / "embedding_matrix.npy").unlink()
+
+    client = TestClient(web.create_app(root, session_factory=_FakeOllama, scripts=_stages(tmp_path)),
+                        base_url="http://localhost")
+
+    assert client.get("/api/status").json()["chunks"] == 4
+    assert client.get(f"/api/courses/{second}/status").json()["chunks"] == 1
