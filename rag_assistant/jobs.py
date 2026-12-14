@@ -83,7 +83,7 @@ class JobRunner:
         state, message = "failed", ""
         try:
             lib = self._library_for(job["course_id"])
-            state, message = self._run_stages(job["id"], lib.root)
+            state, message = self._run_stages(job["id"], lib.root, self._store.course_language(job["course_id"]))
             if state == "done":
                 lib.reload_index()
         except Exception as e:  # whatever goes wrong, the run must end rather than stay "running"
@@ -92,9 +92,11 @@ class JobRunner:
             message = f"{stage or 'The run'} stopped: {e}"
         self._store.finish_job(job["id"], state, message)
 
-    def _run_stages(self, job_id, folder):
-        """(state, message) of one run."""
+    def _run_stages(self, job_id, folder, language):
+        """(state, message) of one run; `language` is the course's, or None for WHISPER_LANGUAGE."""
         env = {**os.environ, "PYTHONUTF8": "1"}
+        if language:
+            env["WHISPER_LANGUAGE"] = language
         warnings = []
         for number, (script, label) in enumerate(self._scripts, 1):
             self._store.update_job(job_id, stage=label, stage_number=number, done=0, total=0)

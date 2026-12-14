@@ -267,8 +267,17 @@ function option(value, label) {
   return element;
 }
 
+// The spoken languages the course picker offers; any other code can be set through the API.
+const LANGUAGES = [
+  ["", "Server default"], ["auto", "Detect from each video"], ["en", "English"], ["hi", "Hindi"],
+  ["mr", "Marathi"], ["gu", "Gujarati"], ["bn", "Bengali"], ["ta", "Tamil"], ["te", "Telugu"],
+  ["de", "German"], ["fr", "French"], ["es", "Spanish"],
+];
+let courseLanguages = {};
+
 async function loadCourses(select) {
   const courses = await api("/api/courses");
+  courseLanguages = Object.fromEntries(courses.map((course) => [course.id, course.language || ""]));
   const picker = $("course");
   picker.replaceChildren(...courses.map((course) => option(course.id, course.title)));
   const none = courses.length === 0;
@@ -282,6 +291,10 @@ async function loadCourses(select) {
 
 async function chooseCourse() {
   courseId = $("course").value;
+  const known = LANGUAGES.some(([code]) => code === courseLanguages[courseId]);
+  const choices = known ? LANGUAGES : [...LANGUAGES, [courseLanguages[courseId], courseLanguages[courseId]]];
+  $("language").replaceChildren(...choices.map(([code, name]) => option(code, name)));
+  $("language").value = courseLanguages[courseId] || "";
   clearInterval(polling);
   polling = null;
   $("answer").hidden = true;
@@ -290,6 +303,22 @@ async function chooseCourse() {
   show("ask-message", "");
   show("upload-message", "");
   await Promise.all([refresh(), loadPeople()]);
+}
+
+async function setLanguage() {
+  try {
+    const language = $("language").value;
+    await api(base() + "/language", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language: language || null }),
+    });
+    courseLanguages[courseId] = language;
+    show("course-message", "Videos processed from now on are transcribed in this language; "
+      + "ones already transcribed keep their transcript.");
+  } catch (e) {
+    show("course-message", e.message, "error");
+  }
 }
 
 async function createCourse(event) {
@@ -379,6 +408,7 @@ async function start() {
   $("who").textContent = accounts ? user.username + " (" + user.role + ")" : "";
   $("logout-button").hidden = !accounts;
   $("course-form").hidden = !instructor;
+  $("language-label").hidden = !instructor;
   $("upload-tools").hidden = !instructor;
   $("process-button").hidden = !instructor;
   try {
@@ -392,6 +422,7 @@ $("login-form").addEventListener("submit", login);
 $("logout-button").addEventListener("click", logout);
 $("course").addEventListener("change", chooseCourse);
 $("course-form").addEventListener("submit", createCourse);
+$("language").addEventListener("change", setLanguage);
 $("enroll-button").addEventListener("click", () => {
   if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
 });

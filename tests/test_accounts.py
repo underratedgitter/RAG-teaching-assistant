@@ -135,7 +135,7 @@ def test_with_accounts_off_the_account_routes_do_not_exist(library, tmp_path, me
 def test_with_accounts_off_courses_still_work_for_the_local_user(library, tmp_path):
     client = Site(library, tmp_path, accounts=False).client()
 
-    assert client.get("/api/courses").json() == [{"id": 1, "title": "Default course"}]
+    assert client.get("/api/courses").json() == [{"id": 1, "title": "Default course", "language": None}]
     course = make_course(client)
 
     assert [c["id"] for c in client.get("/api/courses").json()] == [1, course]
@@ -216,6 +216,15 @@ def test_a_second_course_waits_its_turn(library, tmp_path):
             break
         time.sleep(0.1)
     assert waiting["state"] == "done"
+
+
+def test_only_an_instructor_may_set_a_courses_language(site, teacher, student):
+    course = make_course(teacher)
+
+    assert site.client().put(f"/api/courses/{course}/language", json={"language": "hi"}).status_code == 401
+    assert student.put(f"/api/courses/{course}/language", json={"language": "hi"}).status_code == 403
+    assert teacher.put(f"/api/courses/{course}/language", json={"language": "hi"}).status_code == 200
+    assert {c["id"]: c["language"] for c in teacher.get("/api/courses").json()}[course] == "hi"
 
 
 def test_a_course_needs_a_title(library, tmp_path):
