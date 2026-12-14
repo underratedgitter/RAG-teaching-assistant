@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE TABLE IF NOT EXISTS courses (
     id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL
+    title TEXT NOT NULL,
+    language TEXT
 );
 CREATE TABLE IF NOT EXISTS enrollments (
     course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
@@ -87,6 +88,9 @@ class Store:
         self.path = str(path)
         with self._db() as db:
             db.executescript(_SCHEMA)
+            if "language" not in {row[1] for row in db.execute("PRAGMA table_info(courses)")}:
+                # A database made before courses had a language: NULL keeps the server-wide setting.
+                db.execute("ALTER TABLE courses ADD COLUMN language TEXT")
             db.execute("INSERT OR IGNORE INTO courses (id, title) VALUES (?, ?)",
                        (DEFAULT_COURSE, default_title))
 
@@ -175,25 +179,36 @@ class Store:
 
     # courses
 
-    def create_course(self, title):
+    def create_course(self, title, language=None):
         with self._db() as db:
-            return db.execute("INSERT INTO courses (title) VALUES (?)", (title,)).lastrowid
+            return db.execute("INSERT INTO courses (title, language) VALUES (?, ?)",
+                              (title, language)).lastrowid
+
+    def course_language(self, course_id):
+        course = self.course(course_id)
+        return None if course is None else course["language"]
+
+    def set_course_language(self, course_id, language):
+        """Set the spoken language of a course ("auto" or a code; None = the server's setting)."""
+        with self._db() as db:
+            db.execute("UPDATE courses SET language = ? WHERE id = ?", (language, course_id))
 
     def course(self, course_id):
         if not 0 < course_id < _ID_LIMIT:
             return None
         with self._db() as db:
-            row = db.execute("SELECT id, title FROM courses WHERE id = ?", (course_id,)).fetchone()
-        return None if row is None else {"id": row[0], "title": row[1]}
+            row = db.execute("SELECT id, title, language FROM courses WHERE id = ?", (course_id,)).fetchone()
+        return None if row is None else {"id": row[0], "title": row[1], "language": row[2]}
 
     def courses(self, user_id=None):
         """Every course, or only those `user_id` is enrolled in."""
-        query, args = "SELECT id, title FROM courses", ()
+        query, args = "SELECT id, title, language FROM courses", ()
         if user_id is not None:
             query += " WHERE id IN (SELECT course_id FROM enrollments WHERE user_id = ?)"
             args = (user_id,)
         with self._db() as db:
-            return [{"id": row[0], "title": row[1]} for row in db.execute(query + " ORDER BY id", args)]
+            return [{"id": row[0], "title": row[1], "language": row[2]}
+                    for row in db.execute(query + " ORDER BY id", args)]
 
     def enroll(self, course_id, user_id):
         with self._db() as db:
