@@ -59,14 +59,20 @@ function renderStatus(status) {
     list.appendChild(item);
   }
   const job = status.job;
-  const running = job.state === "running";
+  const queued = job.state === "queued";
+  const running = job.state === "running" || queued;
   $("process-button").disabled = running || uploading || status.videos.length === 0;
   $("upload-button").disabled = running || uploading;
-  $("job-progress").hidden = !running;
-  if (running) {
+  $("job-progress").hidden = job.state !== "running";
+  if (queued) {
+    show("job-message", (job.resumed ? "Resumed after a restart. " : "")
+      + (job.ahead > 0 ? "Waiting for " + job.ahead + " other course" + (job.ahead === 1 ? "" : "s")
+        + " to finish processing..." : "Starting..."));
+  } else if (running) {
     const part = job.total ? job.done / job.total : 0;
     $("job-progress").value = (Math.max(job.stage_number, 1) - 1 + part) / job.stage_count;
-    show("job-message", job.stage + " (step " + job.stage_number + " of " + job.stage_count + ")"
+    show("job-message", (job.resumed ? "Resumed after a restart. " : "")
+      + job.stage + " (step " + job.stage_number + " of " + job.stage_count + ")"
       + (job.total ? ": " + job.done + "/" + job.total : "") + "...");
   } else if (job.state === "failed") {
     show("job-message", job.message, "error");

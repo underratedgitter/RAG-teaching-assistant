@@ -12,11 +12,9 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 import threading
 import unicodedata
-from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import answer, passwords
 from .access import Access, create_user_command
-from .config import PARTIAL_FAILURE
+from .jobs import JobRunner
 from .media import VIDEO_EXTENSIONS, is_video
 from .store import DB_NAME, DEFAULT_COURSE, Store
 
@@ -55,7 +53,6 @@ _MP4_ATOMS = {b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip", b"pnot"}
 _WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
                     *(f"LPT{n}" for n in range(1, 10))}
 _BAD_NAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
-_PROGRESS = re.compile(r"PROGRESS (\d+)/(\d+)")
 _AUDIO_NUMBER = re.compile(r"(\d+)_.*\.mp3$")
 SIGNATURE_BYTES = 12
 
@@ -105,85 +102,17 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
-class Job:
-    """The processing run: the three stages, one after another, one run at a time."""
-
-    def __init__(self, library, scripts):
-        self._library = library
-        self._scripts = scripts
-        self._lock = threading.Lock()
-        self._state = {
-            "state": "idle", "stage": "", "stage_number": 0, "stage_count": len(scripts),
-            "done": 0, "total": 0, "message": "", "warnings": [],
-        }
-
-    def snapshot(self):
-        with self._lock:
-            return {**self._state, "warnings": list(self._state["warnings"])}
-
-    def running(self):
-        return self.snapshot()["state"] == "running"
-
-    def start(self, on_finished):
-        """Begin a run; False when one is already under way."""
-        with self._lock:
-            if self._state["state"] == "running":
-                return False
-            self._state.update(
-                state="running", stage="", stage_number=0, done=0, total=0,
-                message="", warnings=[])
-        threading.Thread(target=self._run, args=(on_finished,), daemon=True).start()
-        return True
-
-    def _set(self, **fields):
-        with self._lock:
-            self._state.update(fields)
-
-    def _run(self, on_finished):
-        try:
-            state, message = self._run_stages()
-            if state == "done":
-                on_finished()
-        except Exception as e:  # whatever goes wrong, the run must end rather than stay "running"
-            state, message = "failed", f"{self.snapshot()['stage'] or 'The run'} stopped: {e}"
-        self._set(state=state, message=message)
-
-    def _run_stages(self):
-        env = {**os.environ, "PYTHONUTF8": "1"}
-        for number, (script, label) in enumerate(self._scripts, 1):
-            self._set(stage=label, stage_number=number, done=0, total=0)
-            tail = deque(maxlen=8)
-            process = subprocess.Popen(
-                [sys.executable, "-u", str(script)], cwd=self._library, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
-            )
-            for line in process.stdout:
-                match = _PROGRESS.fullmatch(line.strip())
-                if match:
-                    self._set(done=int(match[1]), total=int(match[2]))
-                elif line.strip():
-                    tail.append(line.rstrip())
-            code = process.wait()
-            if code == PARTIAL_FAILURE:
-                with self._lock:
-                    self._state["warnings"].append(f"{label}: some files failed; the rest went on.")
-            elif code != 0:
-                detail = "\n".join(tail)
-                return "failed", f"{label} failed (exit {code}).\n{detail}".strip()
-        return "done", ""
-
-
 class Library:
     """The folder the app serves, and what has been loaded from it."""
 
-    def __init__(self, root, max_upload_bytes, session_factory, scripts):
+    def __init__(self, root, max_upload_bytes, session_factory, course_id, jobs):
         self.root = Path(root).resolve()
         self.videos = self.root / "videos"
         self.audios = self.root / "audios"
         self.max_upload_bytes = max_upload_bytes
         self.session_factory = session_factory
-        self.job = Job(self.root, scripts)
+        self.course_id = course_id
+        self.jobs = jobs
         self.index = None
         self.index_problem = ""
         self._uploading = set()
@@ -213,7 +142,7 @@ class Library:
         """
         key = _name_key(name)
         with self._lock:
-            if self.job.running():
+            if self.jobs.active(self.course_id):
                 return "Videos are processing; upload when they are done."
             if key in self._uploading:
                 return "A video with that name is being uploaded."
@@ -227,13 +156,16 @@ class Library:
             self._uploading.discard(_name_key(name))
 
     def start_processing(self):
-        """Begin processing; "busy", "empty" or "started"."""
+        """Queue processing; "busy", "empty" or "queued"."""
         with self._lock:
             if self._uploading:
                 return "busy"
             if not self.video_files():
                 return "empty"
-            return "started" if self.job.start(self.reload_index) else "busy"
+            return "queued" if self.jobs.submit(self.course_id) else "busy"
+
+    def job_snapshot(self):
+        return self.jobs.snapshot(self.course_id)
 
     def video_files(self):
         return sorted(
@@ -292,7 +224,6 @@ class Libraries:
 
     The default course is the library folder itself; every other course has
     its own folder, courses/<id>/, with its own videos, transcripts and index.
-    Only one course processes at a time: a run is heavy on the machine.
     """
 
     def __init__(self, root, make_library):
@@ -306,15 +237,8 @@ class Libraries:
             if course_id not in self._libraries:
                 folder = self._root if course_id == DEFAULT_COURSE else self._root / "courses" / str(course_id)
                 folder.mkdir(parents=True, exist_ok=True)
-                self._libraries[course_id] = self._make_library(folder)
+                self._libraries[course_id] = self._make_library(folder, course_id)
             return self._libraries[course_id]
-
-    def start_processing(self, lib):
-        """Begin processing `lib`; "elsewhere" when another course is being processed."""
-        with self._lock:
-            if any(other is not lib and other.job.running() for other in self._libraries.values()):
-                return "elsewhere"
-            return lib.start_processing()
 
 
 def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=answer.new_session,
@@ -328,12 +252,15 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     password hashing cost, lowered by tests only.
     """
     scripts = scripts or [(SCRIPT_DIR / script, label) for script, label in STAGES]
+    store = Store(Path(library).resolve() / DB_NAME)
+    jobs = JobRunner(store, lambda course_id: libraries.get(course_id), scripts)
     libraries = Libraries(
-        library, lambda folder: Library(folder, max_upload_bytes, session_factory, scripts))
-    access = Access(Store(Path(library).resolve() / DB_NAME), accounts, libraries.get, scrypt_n)
+        library, lambda folder, course_id: Library(folder, max_upload_bytes, session_factory, course_id, jobs))
+    access = Access(store, accounts, libraries.get, scrypt_n)
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.library = libraries.get(DEFAULT_COURSE)
     app.state.access = access
+    jobs.resume()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -370,7 +297,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             "videos": lib.video_listing(),
             "chunks": 0 if index is None else len(index.df),
             "index_problem": lib.index_problem,
-            "job": lib.job.snapshot(),
+            "job": lib.job_snapshot(),
             "max_upload_bytes": lib.max_upload_bytes,
         }
 
@@ -397,14 +324,12 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
 
     @lectures.post("/process", status_code=202)
     def process(lib: Library = Depends(access.writer)):
-        result = libraries.start_processing(lib)
-        if result == "elsewhere":
-            raise HTTPException(409, "Another course is being processed; wait for it to finish.")
+        result = lib.start_processing()
         if result == "empty":
             raise HTTPException(409, "Upload a video first.")
         if result == "busy":
-            raise HTTPException(409, "Videos are uploading or already processing.")
-        return lib.job.snapshot()
+            raise HTTPException(409, "Videos are uploading or already waiting to be processed.")
+        return lib.job_snapshot()
 
     @lectures.post("/ask")
     def ask(body: Question, request: Request, lib: Library = Depends(access.reader)):

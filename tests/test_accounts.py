@@ -193,7 +193,7 @@ def test_an_unknown_course_is_not_found(library, tmp_path):
     assert not (library / "courses" / "99").exists()
 
 
-def test_only_one_course_processes_at_a_time(library, tmp_path):
+def test_a_second_course_waits_its_turn(library, tmp_path):
     slow = _stages(tmp_path, on_last="import time; time.sleep(1.5)")
     app = web.create_app(library, session_factory=_FakeOllama, scripts=slow)
     client = TestClient(app, base_url="http://localhost")
@@ -204,9 +204,18 @@ def test_only_one_course_processes_at_a_time(library, tmp_path):
     assert client.post("/api/process").status_code == 202
     other = client.post(f"/api/courses/{course}/process")
 
-    assert other.status_code == 409
-    assert "Another course" in other.json()["detail"]
+    assert other.status_code == 202
+    assert other.json()["state"] == "queued"
+    assert other.json()["ahead"] == 1
     wait_for_job(client)
+    waiting = client.get(f"/api/courses/{course}/status").json()["job"]
+    assert waiting["state"] in ("queued", "running", "done")
+    for _ in range(300):
+        waiting = client.get(f"/api/courses/{course}/status").json()["job"]
+        if waiting["state"] == "done":
+            break
+        time.sleep(0.1)
+    assert waiting["state"] == "done"
 
 
 def test_a_course_needs_a_title(library, tmp_path):
