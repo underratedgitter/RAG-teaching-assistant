@@ -1,0 +1,151 @@
+"""The evaluation in evals/: its data, its arithmetic, and what it does without Ollama."""
+import json
+
+import pytest
+import requests
+
+from evals import run
+
+LECTURES = sorted((run.HERE / "lectures").glob("*.json"))
+
+
+def _no_ollama(texts):
+    raise requests.ConnectionError("refused")
+
+
+class _Reply:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.payload
+
+
+class _FakeOllama:
+    """Answers every question, finds two claims in each answer and supports the first."""
+
+    def __init__(self, claims=("supported claim", "invented claim")):
+        self.claims = list(claims)
+        self.judged_by = set()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def post(self, url, json=None, timeout=None):
+        if url.endswith("/api/embed"):
+            return _Reply({"embeddings": run.stand_in_embedding(json["input"]).tolist()})
+        if "format" not in json:
+            return _Reply({"response": "An answer.", "done_reason": "stop"})
+        self.judged_by.add(json["model"])
+        if "claims" in json["format"]["properties"]:
+            return _Reply({"response": _dumps({"claims": self.claims})})
+        return _Reply({"response": _dumps({"supported": "Claim: supported claim" in json["prompt"]})})
+
+
+_dumps = json.dumps
+
+
+# -- the data -----------------------------------------------------------------
+
+def test_the_lectures_are_labelled_synthetic():
+    assert len(LECTURES) == 3
+    assert all(json.loads(path.read_text(encoding="utf-8"))["synthetic"] is True for path in LECTURES)
+
+
+def test_every_question_points_at_the_sentence_that_answers_it():
+    said = {}
+    for path in LECTURES:
+        for segment in json.loads(path.read_text(encoding="utf-8"))["chunks"]:
+            said[segment["number"], segment["start"], segment["end"]] = segment["text"]
+    raw = json.loads((run.HERE / "questions.json").read_text(encoding="utf-8"))
+
+    assert 40 <= len(raw) <= 60
+    assert len({item["question"] for item in raw}) == len(raw)
+    for item in raw:
+        assert said[item["lecture"], item["start"], item["end"]] == item["evidence"]
+
+
+def test_every_question_can_be_answered_from_some_chunk():
+    chunks = run.load_chunks()
+
+    assert [q.question for q in run.load_questions() if not run.evidence(chunks, q)] == []
+
+
+@pytest.mark.parametrize("item", [
+    {"question": "q", "kind": "term", "lecture": "1", "start": 1},
+    {"question": " ", "kind": "term", "lecture": "1", "start": 1, "end": 2},
+    {"question": "q", "kind": "other", "lecture": "1", "start": 1, "end": 2},
+    {"question": "q", "kind": "term", "lecture": "1", "start": 2, "end": 2},
+    {"question": "q", "kind": "term", "lecture": "1", "start": "soon", "end": 2},
+    "not an object",
+])
+def test_an_unusable_question_is_named(tmp_path, item):
+    good = {"question": "q", "kind": "term", "lecture": "1", "start": 1, "end": 2}
+    path = tmp_path / "questions.json"
+    path.write_text(json.dumps([good, item]), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="question 2"):
+        run.load_questions(path)
+
+
+# -- the arithmetic -----------------------------------------------------------
+
+def test_recall_and_reciprocal_rank():
+    # Found first, found third (of two copies, the better counts), found ninth, never found.
+    rankings = [[5, 1], [0, 1, 2, 3], [9, 8, 7, 6, 5, 4, 3, 2, 1], [0]]
+    wanted = [{5}, {2, 3}, {1}, {7}]
+
+    assert run.retrieval_scores(rankings, wanted) == pytest.approx(
+        {"recall@1": 1 / 4, "recall@3": 2 / 4, "recall@8": 2 / 4, "MRR@8": (1 + 1 / 3) / 4})
+
+
+def test_faithfulness_is_the_share_of_supported_claims():
+    assert run.faithfulness("text", ["passage"], _FakeOllama(), "judge") == 0.5
+
+
+def test_an_answer_without_claims_has_no_faithfulness():
+    assert run.faithfulness("The lectures do not cover it.", [], _FakeOllama(claims=()), "judge") is None
+
+
+# -- the command --------------------------------------------------------------
+
+def test_without_ollama_the_stand_in_is_used_and_named(monkeypatch, capsys):
+    monkeypatch.setattr(run, "create_embedding", _no_ollama)
+
+    assert run.main([]) == 0
+
+    out = capsys.readouterr().out
+    assert "stand-in" in out and "ConnectionError" in out
+    assert "recall@8" in out and "MRR@8" in out
+
+
+def test_the_stand_in_can_be_asked_for_without_trying_ollama(monkeypatch, capsys):
+    monkeypatch.setattr(run, "create_embedding", lambda texts: pytest.fail("Ollama was asked"))
+
+    assert run.main(["--stand-in"]) == 0
+    assert "stand-in" in capsys.readouterr().out
+
+
+def test_answers_are_not_scored_without_ollama(monkeypatch, capsys):
+    monkeypatch.setattr(run, "create_embedding", _no_ollama)
+
+    assert run.main(["--answers"]) == 1
+    assert "Faithfulness: not measured" in capsys.readouterr().out
+
+
+def test_answers_are_written_and_judged_with_ollama(monkeypatch, capsys):
+    monkeypatch.setattr(run, "create_embedding", run.stand_in_embedding)
+    ollama = _FakeOllama()
+
+    assert run.main(["--answers", "--judge", "judge-model"], session_factory=lambda: ollama) == 0
+
+    out = capsys.readouterr().out
+    assert "stand-in" not in out
+    assert "Faithfulness: 0.500 over 48 answers (0 made no claim), judged by judge-model" in out
+    assert ollama.judged_by == {"judge-model"}

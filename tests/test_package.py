@@ -195,6 +195,14 @@ def test_ask_names_the_answer_model_when_generation_fails(settings, monkeypatch)
         answer.ask(_index(), "q", session)
 
 
+def test_rank_gives_the_closest_chunks_best_first_and_every_similarity():
+    positions, similarities = answer.rank(_index(), [3.0, 4.0], 10)
+
+    assert list(positions) == [1, 0]
+    np.testing.assert_allclose(similarities, [0.6, 0.8], atol=1e-6)
+    assert list(answer.rank(_index(), [3.0, 4.0], 1)[0]) == [1]
+
+
 # ── the pipeline stages return their exit codes ─────────────────────────────
 
 def test_converting_an_empty_library_succeeds(tmp_path, monkeypatch):

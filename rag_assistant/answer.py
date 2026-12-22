@@ -473,6 +473,23 @@ class Answer:
         return format_sources(self.rows, low_relevance=self.low_relevance)
 
 
+def rank(index, vector, limit):
+    """The positions of the `limit` chunks closest to a question, best first,
+    and the similarity of every chunk. `vector` is the question's embedding."""
+    # Rows are unit-length (see normalise_matrix), so cosine similarity
+    # reduces to a dot product — no per-query norm computation.
+    q = np.asarray(vector, dtype=np.float32)
+    qn = np.linalg.norm(q)
+    sims = index.scores(q / (qn if qn else 1.0))
+
+    # argpartition is O(n); a full argsort was sorting every chunk to
+    # read the top few. Selecting the largest k directly avoids a
+    # negated copy of every score.
+    k = min(limit, sims.shape[0])
+    cand = np.argpartition(sims, sims.shape[0] - k)[sims.shape[0] - k:]
+    return cand[np.argsort(-sims[cand])], sims
+
+
 def ask(index, question, session, log=None):
     """Answer `question` from `index`, returning an Answer.
 
@@ -493,18 +510,7 @@ def ask(index, question, session, log=None):
 
         log(f"Searching... (top {TOP_K} results)")
 
-        # Rows are unit-length (see normalise_matrix), so cosine similarity
-        # reduces to a dot product — no per-query norm computation.
-        q = np.asarray(q_embed, dtype=np.float32)
-        qn = np.linalg.norm(q)
-        sims = index.scores(q / (qn if qn else 1.0))
-
-        # argpartition is O(n); a full argsort was sorting every chunk to
-        # read the top few. Selecting the largest k directly avoids a
-        # negated copy of every score.
-        k = min(TOP_K, sims.shape[0])
-        cand = np.argpartition(sims, sims.shape[0] - k)[sims.shape[0] - k:]
-        cand = cand[np.argsort(-sims[cand])]
+        cand, sims = rank(index, q_embed, TOP_K)
 
         top_idx = [int(i) for i in cand if sims[i] > SIMILARITY_THRESHOLD]
         fallback = not top_idx
