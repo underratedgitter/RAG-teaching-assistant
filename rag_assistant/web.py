@@ -458,7 +458,8 @@ def launch_settings_from_environment(port):
     if not secret:
         return None
     origins = os.environ.get("RAG_EMBED_ORIGINS", "").replace(",", " ").split()
-    return LaunchSettings(secret, os.environ.get("RAG_PUBLIC_URL", f"http://{HOST}:{port}"), origins)
+    old_secrets = os.environ.get("RAG_LAUNCH_OLD_SECRETS", "").replace(",", " ").split()
+    return LaunchSettings(secret, os.environ.get("RAG_PUBLIC_URL", f"http://{HOST}:{port}"), origins, old_secrets)
 
 
 def launch_link_command(argv, root):

@@ -17,6 +17,7 @@ Set these where the app runs (for Docker, under `environment:` for the `app` ser
 | Variable | Meaning |
 | --- | --- |
 | `RAG_LAUNCH_SECRET` | at least 32 random characters; the key links are signed with. Make one: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep it out of git. |
+| `RAG_LAUNCH_OLD_SECRETS` | optional; earlier secrets, separated by spaces or commas, whose links should keep working. See [Replacing the secret](#replacing-the-secret). |
 | `RAG_PUBLIC_URL` | the address students use, e.g. `https://rag.example.edu` (https unless it is localhost). The app then also answers to that host name. |
 | `RAG_EMBED_ORIGINS` | optional; only to show the app inside a Moodle page. Space- or comma-separated origins allowed to frame it, e.g. `https://moodle.example.edu`. |
 
@@ -44,8 +45,19 @@ Set `RAG_EMBED_ORIGINS`, make the link with `--embed` (or tick it through the AP
 
 - One link: wait for it to expire; links cannot be revoked one at a time.
 - One course: remove `moodle-course-<id>` from that course's students; links no longer re-enrol it (an enrolment is made only when the account is first created).
-- All links: change `RAG_LAUNCH_SECRET` and restart.
+- All links: change `RAG_LAUNCH_SECRET` and restart, without listing the old one in `RAG_LAUNCH_OLD_SECRETS`.
 - Sessions already open: delete the `moodle-course-<id>` account from the Users list (its sessions go with it), or wait 8 hours. A deleted account is made again, and enrolled again, the next time a valid link is followed.
+
+## Replacing the secret
+
+To change the secret without breaking the links already in Moodle:
+
+1. Put the current secret in `RAG_LAUNCH_OLD_SECRETS`, set `RAG_LAUNCH_SECRET` to a new one, and restart. New links use the new secret; old links still work.
+2. When the last old link has expired (30 days by default, a year at most) or been replaced in Moodle, remove the old secret and restart.
+
+If the old secret has leaked, skip step 1: anyone who has it can make links for as long as it is listed.
+
+Each link names the secret that signed it by a short id (`key=`), which does not reveal the secret. Links made before this existed have no id and are checked against every listed secret.
 
 ## Checked and not checked
 
@@ -55,4 +67,21 @@ Not checked: a real Moodle site, a real HTTPS proxy, and real browsers' handling
 
 ## Why not LTI 1.3
 
-LTI 1.3 would also give you the Moodle user's name and role, but needs more than this app should take on: a public HTTPS address and registered keys on both sides (as above), a JWT/RSA library as a new dependency, the app fetching Moodle's public keys over the network (it is otherwise fully offline), and storing per-site platform settings. It would still need the same host, cookie and frame changes. If you need per-student identity in the app, that is the next step; say so and it can be built on top of this.
+LTI 1.3 would also give you the Moodle user's name and role, but needs more than this app should take on: a public HTTPS address and registered keys on both sides (as above), a JWT/RSA library as a new dependency, the app fetching Moodle's public keys over the network (it is otherwise fully offline), and storing per-site platform settings. It would still need the same host, cookie and frame changes. If you need per-student identity in the app, the plan below is the next step.
+
+## Plan for LTI 1.3
+
+Not built. This is what it would take, in the order to build it. Signed links stay as they are; a site uses either.
+
+**What it adds:** each student gets their own account, made from the identity Moodle vouches for, and teachers arrive as teachers. **Left out:** sending grades back, reading the class list, and picking content from inside Moodle (the Assignment and Grade, Names and Role, and Deep Linking services).
+
+1. **Registration.** The operator adds this app in Moodle as an LTI 1.3 external tool, and gives the app what Moodle shows for it: platform id (issuer), client id, deployment id, and the addresses of its sign-in page and public keys. One registration, read from settings and checked at start-up like the ones above.
+2. **Sign-in request.** A route for Moodle's login initiation: check the issuer and client id, make a random `state` and `nonce`, keep them for a few minutes for one use, and redirect to Moodle's sign-in page. The redirect address is fixed by `RAG_PUBLIC_URL`, never taken from the request.
+3. **Launch.** A route that receives the signed token by form post. Check `state`, the signature (RS256 only) against Moodle's public keys, then issuer, audience, expiry, nonce, deployment id, message type and version. Any failure is one plain refusal, with the reason in the server's log.
+4. **Keys.** Fetch Moodle's public keys over HTTPS, keep them, and fetch again only when a token names an unknown key, with a limit on how often. This is the app's only outgoing call to Moodle.
+5. **People and courses.** Match an account on issuer plus the token's subject, never on name or email, and store neither unless needed. An instructor maps each Moodle course to a course here once; an unmapped one is refused with a message saying so. Map Moodle's teacher role to an instructor of that course only: today's instructor role manages every course, so this needs a per-course role first.
+6. **Frames.** The post arrives from another site, so the `state` cookie needs the same `SameSite=None; Secure; Partitioned` treatment as embedding has now, and the same advice for Safari: open in a new window.
+
+**Needs a decision first:** a JWT library with RSA support as a new dependency (do not write one); that the app may call Moodle, when it is otherwise offline; how long student accounts and their questions are kept, since they become personal data; and whether the per-course teacher role is wanted.
+
+**How to test it:** a fake platform in the test suite that signs tokens with its own key, with one refused token for every check in step 3. Then a real Moodle test site, before any class uses it.

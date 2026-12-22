@@ -8,7 +8,9 @@ videos, and nothing else. Moodle decides who sees the link; the app does not
 learn who they are.
 
 A link is course + expiry + embed flag, signed with HMAC-SHA256 under
-RAG_LAUNCH_SECRET. Changing the secret ends every link at once; deleting the
+RAG_LAUNCH_SECRET, and the id of that secret. Links are made with that secret
+only, but one moved to RAG_LAUNCH_OLD_SECRETS is still accepted, so it can be
+replaced without breaking links in use; dropping it there ends them. Deleting the
 `moodle-course-<id>` account ends the sessions it opened. This is not LTI: see
 docs/MOODLE.md for why.
 """
@@ -35,12 +37,17 @@ def sign(secret, course_id, expires, embed):
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+def key_id(secret):
+    """A short public name for a secret, so a link says which one signed it."""
+    return hmac.new(secret.encode("utf-8"), b"rag-launch-key-id", hashlib.sha256).hexdigest()[:8]
+
+
 def make_query(secret, course_id, days, embed=False, now=None):
     """The query string of a link to `course_id` that works for `days` days."""
     if not 1 <= days <= MAX_DAYS:
         raise ValueError(f"A link can last 1 to {MAX_DAYS} days.")
     expires = int((time.time() if now is None else now) + days * 86400)
-    query = {"course": course_id, "expires": expires, "embed": int(embed)}
+    query = {"course": course_id, "expires": expires, "embed": int(embed), "key": key_id(secret)}
     return urlencode({**query, "sig": sign(secret, course_id, expires, embed)})
 
 
@@ -54,12 +61,15 @@ class LaunchSettings:
     `public_url` is the address people reach the app at (its origin only), and
     `embed_origins` the sites allowed to show it in a frame. Anything other
     than the loopback address must be https: the session cookie travels in it.
+    Links signed with one of `old_secrets` are accepted, but none are made.
     """
 
-    def __init__(self, secret, public_url, embed_origins=()):
+    def __init__(self, secret, public_url, embed_origins=(), old_secrets=()):
         if len(secret) < MIN_SECRET_CHARS:
             raise ValueError(f"RAG_LAUNCH_SECRET must be at least {MIN_SECRET_CHARS} characters; "
                              "make one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
+        if any(len(old) < MIN_SECRET_CHARS for old in old_secrets):
+            raise ValueError(f"Each of RAG_LAUNCH_OLD_SECRETS must be at least {MIN_SECRET_CHARS} characters.")
         public = _ORIGIN.fullmatch(public_url.rstrip("/"))
         if not public:
             raise ValueError("RAG_PUBLIC_URL must be an address such as https://rag.example.edu "
@@ -75,6 +85,7 @@ class LaunchSettings:
                                  "https://moodle.example.edu.")
             origins.append(origin.lower())
         self.secret = secret
+        self.old_secrets = tuple(old_secrets)
         self.public_url = public_url.rstrip("/")
         self.host = host
         self.embed_origins = tuple(origins)
@@ -88,6 +99,7 @@ class Launch:
 
     def __init__(self, settings, access):
         self._secret = settings.secret
+        self._keys = {key_id(secret): secret for secret in (settings.secret, *settings.old_secrets)}
         self._access = access
         self.public_url = settings.public_url
         self.embed_origins = settings.embed_origins
@@ -112,9 +124,13 @@ class Launch:
         except ValueError as e:
             raise HTTPException(422, str(e))
 
-    def _launch(self, request: Request, course: int = 0, expires: int = 0, embed: int = 0, sig: str = ""):
-        wanted = sign(self._secret, course, expires, bool(embed))
-        if not hmac.compare_digest(wanted.encode("utf-8"), sig.encode("utf-8")) or expires < time.time():
+    def _launch(self, request: Request, course: int = 0, expires: int = 0, embed: int = 0, key: str = "",
+                sig: str = ""):
+        # A link made before links named their key is checked against each.
+        secrets = [self._keys[key]] if key in self._keys else [] if key else self._keys.values()
+        signed = any(hmac.compare_digest(sign(secret, course, expires, bool(embed)).encode("utf-8"),
+                                         sig.encode("utf-8")) for secret in secrets)
+        if not signed or expires < time.time():
             raise HTTPException(403, "This link is not valid or has expired. Ask your instructor for a new one.")
         if embed and not self.embed_origins:
             raise HTTPException(403, "This link is for embedding, which is switched off.")
