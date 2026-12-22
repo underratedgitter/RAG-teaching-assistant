@@ -51,6 +51,7 @@ def _launch(repo, **env):
 
 
 def test_opens_the_dashboard_when_everything_is_in_place(tmp_path):
+    pytest.importorskip("tkinter", exc_type=ImportError)    # the launcher stops without it, by design
     result = _launch(_checkout(tmp_path))
     assert result.returncode == 0, result.stderr
     assert "DASHBOARD OPENED" in result.stdout
