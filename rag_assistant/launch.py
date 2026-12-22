@@ -110,7 +110,7 @@ class Launch:
         try:
             return {"url": self.url(course_id, days, embed), "days": days, "embed": embed}
         except ValueError as e:
-            raise HTTPException(422, str(e))
+            raise HTTPException(422, str(e)) from e
 
     def _launch(self, request: Request, course: int = 0, expires: int = 0, embed: int = 0, sig: str = ""):
         wanted = sign(self._secret, course, expires, bool(embed))

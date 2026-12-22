@@ -132,10 +132,10 @@ class _Reply:
 class _FakeOllama:
     """Stands in for requests.Session: every question embeds to the first axis."""
 
-    def __init__(self, reply=None, fail_on=None, error=requests.ConnectionError("refused")):
+    def __init__(self, reply=None, fail_on=None, error=None):
         self.reply = reply or {"response": "It is covered in the intro.", "done_reason": "stop"}
         self.fail_on = fail_on
-        self.error = error
+        self.error = error or requests.ConnectionError("refused")
         self.calls = []
 
     def post(self, url, json=None, timeout=None):

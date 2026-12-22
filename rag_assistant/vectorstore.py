@@ -60,7 +60,7 @@ def write(path, records, matrix, *, corpus_id, model, document_prefix):
                 db.executemany("INSERT INTO chunks VALUES (?, ?, ?)", [
                     (start + i, json.dumps(record, ensure_ascii=False), row.tobytes())
                     for i, (record, row) in enumerate(
-                        zip(records[start:start + BLOCK_ROWS], matrix[start:start + BLOCK_ROWS]))
+                        zip(records[start:start + BLOCK_ROWS], matrix[start:start + BLOCK_ROWS], strict=True))
                 ])
             db.commit()
         with open(partial, "rb") as handle:
@@ -124,7 +124,7 @@ def read(path, model, document_prefix):
                 "SELECT COUNT(*), MIN(LENGTH(vector)), MAX(LENGTH(vector)), MIN(id), MAX(id) "
                 "FROM chunks").fetchone()
     except (sqlite3.Error, ValueError) as e:
-        raise StoreRejected(f"the vector store could not be read ({e})")
+        raise StoreRejected(f"the vector store could not be read ({e})") from e
 
     corpus_id, dim, rows = meta.get("corpus_id"), meta.get("dim"), meta.get("rows")
     if meta.get("format") != FORMAT or not isinstance(corpus_id, str) or not corpus_id:

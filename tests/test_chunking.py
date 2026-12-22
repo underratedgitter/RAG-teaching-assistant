@@ -1,4 +1,6 @@
 """Tests for merge_segments — the chunking that retrieval quality depends on."""
+from itertools import pairwise
+
 from _pipeline import INDEX, load
 
 # Import merge_segments without running the module's top-level pipeline,
@@ -68,7 +70,7 @@ def test_time_ranges_are_ordered():
 def test_consecutive_chunks_overlap_in_time():
     out = merge_segments(build(), target_words=150, overlap_words=30)
     assert len(out) > 2
-    for a, b in zip(out, out[1:]):
+    for a, b in pairwise(out):
         # overlap means the next chunk reaches back before the previous ended
         assert b["start"] < a["end"]
 
@@ -133,7 +135,7 @@ def test_oversized_segment_is_not_repeated():
     # (c) No merged chunk is empty and chunk start times are non-decreasing
     assert all(len(c["text"].strip()) > 0 for c in merged)
     start_times = [c["start"] for c in merged]
-    assert all(t1 <= t2 for t1, t2 in zip(start_times, start_times[1:]))
+    assert all(t1 <= t2 for t1, t2 in pairwise(start_times))
 
 
 def test_overlap_zero_produces_no_overlap():

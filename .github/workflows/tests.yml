@@ -60,7 +60,7 @@ jobs:
       # ffmpeg, which CI does not have, so pyflakes is the net for names that
       # only break at runtime (a refactor once left `star`, `ou` and
       # `chunk_coun` behind and every test still passed).
-      - name: Check for undefined names and other pyflakes errors
+      - name: Lint (undefined names, likely bugs, outdated syntax)
         run: ruff check .
 
       # Report only: every rule, summarised by count, never failing the build.

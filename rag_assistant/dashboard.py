@@ -48,8 +48,8 @@ def _abort_on_bad_settings():
 _abort_on_bad_settings()
 
 # Only now: these modules parse the same settings when they are imported.
-from .answer import CONTEXT_STEP, Index, IndexRejected, ask, load_index, new_session
-from .config import ANSWER_MODEL, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE
+from .answer import CONTEXT_STEP, Index, IndexRejected, ask, load_index, new_session  # noqa: E402
+from .config import ANSWER_MODEL, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE  # noqa: E402
 
 # Seconds to wait for an Ollama the dashboard started to begin answering.
 OLLAMA_START_WAIT_S = 30
