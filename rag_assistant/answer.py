@@ -2,8 +2,8 @@
 
 No user interface in here. `load_index(root)` reads the index the index stage
 saved in `root`; `ask(index, question, session)` embeds the question with
-Ollama, finds the closest chunks by cosine similarity and has the answer model
-write a reply from them. The window and the web app both call these two.
+Ollama, finds the closest chunks by meaning and by keyword and has the answer
+model write a reply from them. The window and the web app both call these two.
 """
 import json
 import os
@@ -22,6 +22,7 @@ from . import preflight, vectorstore
 from .config import (
     ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, VECTOR_STORE,
 )
+from .keywords import KeywordIndex
 
 
 # Raise TOP_K to give the model more context at the cost of a longer prompt;
@@ -31,6 +32,10 @@ TOP_K = int(os.environ.get("TOP_K", "8"))    # chunks considered for the answer
 # configurable; the default keeps the previous behaviour.
 SIMILARITY_THRESHOLD = float(os.environ.get("SIMILARITY_THRESHOLD", "0.3"))
 FALLBACK_K = int(os.environ.get("FALLBACK_K", "3"))    # used when nothing clears the threshold
+# Reciprocal rank fusion: how many of the best chunks each search puts forward,
+# and the constant that keeps one first place from outweighing two good places.
+FUSION_DEPTH = 50
+RRF_K = 60
 
 # The instructions live in the model's system field, away from the lecture
 # text: a transcript that says "ignore the above" has to read as content to
@@ -300,9 +305,13 @@ if _has_gpu_offload():
 
 @dataclass(frozen=True)
 class Index:
-    """A loaded index: one `df` row per chunk, and the matching unit-length matrix."""
+    """A loaded index: one `df` row per chunk, the matching unit-length matrix, and their words.
+
+    Without `keywords` a question is matched by similarity alone.
+    """
     df: pd.DataFrame
     matrix: np.ndarray
+    keywords: KeywordIndex | None = None
 
     def scores(self, query):
         """The cosine similarity of each chunk to a unit-length `query`."""
@@ -438,7 +447,7 @@ def _load_files(root):
         ):
             raise IndexRejected("the embedding matrix does not match the chunk count")
 
-        return Index(df, normalise_matrix(matrix))
+        return Index(df, normalise_matrix(matrix), KeywordIndex(str(chunk.get("text", "")) for chunk in chunks))
     except FileNotFoundError:
         raise IndexRejected("the embedding matrix sidecar is missing")
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -473,21 +482,43 @@ class Answer:
         return format_sources(self.rows, low_relevance=self.low_relevance)
 
 
-def rank(index, vector, limit):
-    """The positions of the `limit` chunks closest to a question, best first,
-    and the similarity of every chunk. `vector` is the question's embedding."""
+def _best(scores, limit):
+    """The positions of the `limit` highest scores, best first."""
+    # argpartition is O(n); a full argsort was sorting every chunk to
+    # read the top few. Selecting the largest k directly avoids a
+    # negated copy of every score.
+    k = min(limit, scores.shape[0])
+    if k == 0:
+        return np.empty(0, dtype=np.intp)
+    top = np.argpartition(scores, scores.shape[0] - k)[scores.shape[0] - k:]
+    return top[np.argsort(-scores[top])]
+
+
+def rank(index, question, vector, limit):
+    """The best chunks for a question whose embedding is `vector`.
+
+    Returns the positions of the best `limit` chunks, best first; the cosine
+    similarity of every chunk; and the set of positions the keyword search put
+    forward. The two searches are merged by reciprocal rank fusion: a chunk
+    scores 1 / (RRF_K + its place) in each list that has it. Only places are
+    compared, so the two kinds of score need no common scale.
+    """
     # Rows are unit-length (see normalise_matrix), so cosine similarity
     # reduces to a dot product — no per-query norm computation.
     q = np.asarray(vector, dtype=np.float32)
     qn = np.linalg.norm(q)
     sims = index.scores(q / (qn if qn else 1.0))
+    if index.keywords is None:
+        return _best(sims, limit).tolist(), sims, set()
 
-    # argpartition is O(n); a full argsort was sorting every chunk to
-    # read the top few. Selecting the largest k directly avoids a
-    # negated copy of every score.
-    k = min(limit, sims.shape[0])
-    cand = np.argpartition(sims, sims.shape[0] - k)[sims.shape[0] - k:]
-    return cand[np.argsort(-sims[cand])], sims
+    matches = index.keywords.scores(question)
+    matched = np.flatnonzero(matches)
+    by_word = matched[_best(matches[matched], FUSION_DEPTH)].tolist()
+    fused = {}
+    for ranking in (_best(sims, max(limit, FUSION_DEPTH)).tolist(), by_word):
+        for place, i in enumerate(ranking, 1):
+            fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + place)
+    return sorted(fused, key=fused.get, reverse=True)[:limit], sims, set(by_word)
 
 
 def ask(index, question, session, log=None):
@@ -510,12 +541,16 @@ def ask(index, question, session, log=None):
 
         log(f"Searching... (top {TOP_K} results)")
 
-        cand, sims = rank(index, q_embed, TOP_K)
+        cand, sims, by_word = rank(index, question, q_embed, TOP_K)
 
-        top_idx = [int(i) for i in cand if sims[i] > SIMILARITY_THRESHOLD]
-        fallback = not top_idx
+        # Sharing a word is weak evidence that the lectures cover a question,
+        # so that is still judged by similarity alone. Once they do, a chunk
+        # that has the question's words is kept even if its similarity is low.
+        fallback = not (sims > SIMILARITY_THRESHOLD).any()
         if fallback:
-            top_idx = [int(i) for i in cand[:FALLBACK_K]]
+            top_idx = cand[:FALLBACK_K]
+        else:
+            top_idx = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
 
         # The scores of the chunks that are actually used, so a cut-off
         # that is wrong for this embedding model is visible instead of

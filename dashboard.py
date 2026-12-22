@@ -174,6 +174,7 @@ class RAGDashboard:
         # never meets a missing attribute.
         self.df = None
         self.embedding_matrix = None
+        self.keywords = None
         # Why the saved index was refused, or None. Set by load_embeddings so
         # the window can say so; the terminal line it prints is easy to miss.
         self._index_problem = None
@@ -533,6 +534,7 @@ class RAGDashboard:
         self._index_problem = None
         self.df = None
         self.embedding_matrix = None
+        self.keywords = None
         try:
             index = load_index(self.base_dir)
         except IndexRejected as e:
@@ -542,6 +544,7 @@ class RAGDashboard:
         if index is not None:
             self.df = index.df
             self.embedding_matrix = index.matrix
+            self.keywords = index.keywords
 
     def update_status(self):
         """Update status label with error handling"""
@@ -910,7 +913,7 @@ class RAGDashboard:
     def _answer(self, question):
         session = self._new_session()
         try:
-            result = ask(Index(self.df, self.embedding_matrix), question, session, log=self.log_safe)
+            result = ask(Index(self.df, self.embedding_matrix, self.keywords), question, session, log=self.log_safe)
             response = f"{result.text}\n\n{result.sources_line}"
             self.log_safe("Done!")
             self._ui_queue.put(lambda: self._show_response(response))

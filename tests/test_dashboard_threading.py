@@ -347,6 +347,7 @@ def _answer_app(ns, fail=None, gate=None):
         "number": 1, "title": "Intro", "start": 0, "end": 30, "text": "hello",
     }])
     app.embedding_matrix = np.array([[1.0, 0.0]], dtype=np.float32)
+    app.keywords = None
     app._new_session = new_session
     app._show_response = lambda text: events.append(("response", text))
     app._answer = MethodType(ns["_answer"], app)

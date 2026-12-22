@@ -27,6 +27,7 @@ import requests
 from rag_assistant import answer
 from rag_assistant.config import ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX
 from rag_assistant.index import create_embedding, merge_segments
+from rag_assistant.keywords import KeywordIndex
 
 HERE = Path(__file__).parent
 K = 8                    # the default TOP_K: what the answer model is given
@@ -159,17 +160,22 @@ def main(argv=None, session_factory=answer.new_session):
         vectors = stand_in_embedding([chunk["text"] for chunk in chunks] + [q.question for q in questions])
         print("Embeddings: stand-in (shared words only; not comparable with a real model)")
     vectors = np.asarray(vectors, dtype=np.float32)
-    index = answer.Index(pd.DataFrame(chunks), answer.normalise_matrix(vectors[:len(chunks)]))
+    index = answer.Index(pd.DataFrame(chunks), answer.normalise_matrix(vectors[:len(chunks)]),
+                         KeywordIndex(chunk["text"] for chunk in chunks))
+    by_meaning = answer.Index(index.df, index.matrix)
     queries = vectors[len(chunks):]
 
     wanted = [evidence(chunks, q) for q in questions]
-    rankings = [[int(i) for i in answer.rank(index, vector, K)[0]] for vector in queries]
     print(f"Retrieval: {len(questions)} questions over {len(chunks)} chunks (synthetic lectures)")
-    _print_scores("all", retrieval_scores(rankings, wanted))
-    for kind in KINDS:
-        rows = [n for n, q in enumerate(questions) if q.kind == kind]
-        _print_scores(f"{kind} ({len(rows)})",
-                      retrieval_scores([rankings[n] for n in rows], [wanted[n] for n in rows]))
+    for ranking, ranked in (("cosine similarity", by_meaning), ("with keyword search", index)):
+        print(f" {ranking}")
+        rankings = [answer.rank(ranked, q.question, vector, K)[0]
+                    for q, vector in zip(questions, queries, strict=True)]
+        _print_scores("all", retrieval_scores(rankings, wanted))
+        for kind in KINDS:
+            rows = [n for n, q in enumerate(questions) if q.kind == kind]
+            _print_scores(f"{kind} ({len(rows)})",
+                          retrieval_scores([rankings[n] for n in rows], [wanted[n] for n in rows]))
 
     if not args.answers:
         return 0

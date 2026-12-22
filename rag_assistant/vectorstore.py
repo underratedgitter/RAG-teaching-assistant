@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .keywords import KeywordIndex
+
 STORE_NAME = "vectors.db"
 FORMAT = 1
 BLOCK_ROWS = 4096        # rows scored at once: 4096 x 768 floats is 12 MB
@@ -70,10 +72,11 @@ def write(path, records, matrix, *, corpus_id, model, document_prefix):
 
 @dataclass(frozen=True)
 class StoredIndex:
-    """A loaded store: the chunk records in memory, the vectors left in the file."""
+    """A loaded store: the chunk records and their words in memory, the vectors left in the file."""
     df: pd.DataFrame
     path: Path
     dim: int
+    keywords: KeywordIndex
 
     def _connect(self):
         return sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
@@ -141,4 +144,4 @@ def read(path, model, document_prefix):
     df = pd.DataFrame.from_records(records)
     df.attrs["corpus_id"] = corpus_id
     df.attrs["embedding_model"] = model
-    return StoredIndex(df, path, dim)
+    return StoredIndex(df, path, dim, KeywordIndex(str(record.get("text", "")) for record in records))
