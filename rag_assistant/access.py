@@ -35,6 +35,7 @@ from .store import DB_NAME, DEFAULT_COURSE, ROLES, SESSION_SECONDS, Store, UserE
 SESSION_COOKIE = "rag_session"
 CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD")
+LAUNCH_PREFIX = "moodle-course-"      # accounts made by launch links (launch.py); not for people
 LOCAL_USER = {"id": None, "username": "", "role": "instructor"}
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
@@ -57,6 +58,11 @@ class NewUser(BaseModel):
 
 class NewCourse(BaseModel):
     title: str = Field(min_length=1, max_length=200)
+    language: str | None = Field(default=None, max_length=8)
+
+
+class CourseLanguage(BaseModel):
+    language: str | None = Field(max_length=8)
 
 
 class PasswordChange(BaseModel):
@@ -64,10 +70,25 @@ class PasswordChange(BaseModel):
     new: str = Field(max_length=1024)
 
 
+_LANGUAGE = re.compile(r"[a-z]{2,3}")
+
+
+def check_language(language):
+    """The spoken language to store: a lowercase code (en, hi), "auto", or None for the server's setting."""
+    if language in (None, ""):
+        return None
+    language = language.strip().lower()
+    if language != "auto" and not _LANGUAGE.fullmatch(language):
+        raise HTTPException(422, 'The language must be "auto" or a code such as en, hi or de.')
+    return language
+
+
 def check_username(username):
     if not _USERNAME.fullmatch(username):
         raise ValueError("A username is 3 to 64 letters, digits, dots, dashes or underscores, "
                          "starting with a letter or digit.")
+    if username.lower().startswith(LAUNCH_PREFIX):
+        raise ValueError(f"Usernames starting with {LAUNCH_PREFIX} are reserved for launch links.")
     return username
 
 
@@ -123,8 +144,9 @@ class Access:
     `library_for(course_id)` gives the Library serving that course.
     """
 
-    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N):
+    def __init__(self, store, enabled, library_for, scrypt_n=passwords.N, secure_cookies=False):
         self.store = store
+        self.secure_cookies = secure_cookies
         self.enabled = enabled
         self.library_for = library_for
         self._scrypt_n = scrypt_n
@@ -192,6 +214,8 @@ class Access:
         router.add_api_route("/courses", self._courses, methods=["GET"])
         router.add_api_route("/courses", self._create_course, methods=["POST"], status_code=201,
                              dependencies=guard)
+        router.add_api_route("/courses/{course_id:int}/language", self._set_language, methods=["PUT"],
+                             dependencies=guard)
         if self.enabled:
             router.add_api_route("/login", self._login, methods=["POST"])
             router.add_api_route("/logout", self._logout, methods=["POST"])
@@ -242,7 +266,7 @@ class Access:
         self._throttle.clear(body.username)
         token, csrf = self.store.open_session(found[0]["id"])
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
-                            httponly=True, samesite="strict")
+                            httponly=True, samesite="strict", secure=self.secure_cookies)
         response.headers["Cache-Control"] = "no-store"
         return {"user": found[0], "csrf_token": csrf}
 
@@ -290,7 +314,15 @@ class Access:
         title = body.title.strip()
         if not title:
             raise HTTPException(422, "A course needs a title.")
-        return {"id": self.store.create_course(title), "title": title}
+        language = check_language(body.language)
+        return {"id": self.store.create_course(title, language), "title": title, "language": language}
+
+    def _set_language(self, course_id: int, body: CourseLanguage):
+        if self.store.course(course_id) is None:
+            raise HTTPException(404, "No such course.")
+        language = check_language(body.language)
+        self.store.set_course_language(course_id, language)
+        return {"id": course_id, "language": language}
 
     def _course_and_student(self, course_id, user_id):
         if self.store.course(course_id) is None:

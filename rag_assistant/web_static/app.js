@@ -59,14 +59,20 @@ function renderStatus(status) {
     list.appendChild(item);
   }
   const job = status.job;
-  const running = job.state === "running";
+  const queued = job.state === "queued";
+  const running = job.state === "running" || queued;
   $("process-button").disabled = running || uploading || status.videos.length === 0;
   $("upload-button").disabled = running || uploading;
-  $("job-progress").hidden = !running;
-  if (running) {
+  $("job-progress").hidden = job.state !== "running";
+  if (queued) {
+    show("job-message", (job.resumed ? "Resumed after a restart. " : "")
+      + (job.ahead > 0 ? "Waiting for " + job.ahead + " other course" + (job.ahead === 1 ? "" : "s")
+        + " to finish processing..." : "Starting..."));
+  } else if (running) {
     const part = job.total ? job.done / job.total : 0;
     $("job-progress").value = (Math.max(job.stage_number, 1) - 1 + part) / job.stage_count;
-    show("job-message", job.stage + " (step " + job.stage_number + " of " + job.stage_count + ")"
+    show("job-message", (job.resumed ? "Resumed after a restart. " : "")
+      + job.stage + " (step " + job.stage_number + " of " + job.stage_count + ")"
       + (job.total ? ": " + job.done + "/" + job.total : "") + "...");
   } else if (job.state === "failed") {
     show("job-message", job.message, "error");
@@ -261,8 +267,17 @@ function option(value, label) {
   return element;
 }
 
+// The spoken languages the course picker offers; any other code can be set through the API.
+const LANGUAGES = [
+  ["", "Server default"], ["auto", "Detect from each video"], ["en", "English"], ["hi", "Hindi"],
+  ["mr", "Marathi"], ["gu", "Gujarati"], ["bn", "Bengali"], ["ta", "Tamil"], ["te", "Telugu"],
+  ["de", "German"], ["fr", "French"], ["es", "Spanish"],
+];
+let courseLanguages = {};
+
 async function loadCourses(select) {
   const courses = await api("/api/courses");
+  courseLanguages = Object.fromEntries(courses.map((course) => [course.id, course.language || ""]));
   const picker = $("course");
   picker.replaceChildren(...courses.map((course) => option(course.id, course.title)));
   const none = courses.length === 0;
@@ -270,12 +285,17 @@ async function loadCourses(select) {
   $("ask").hidden = none;
   show("course-message", none ? "You are not enrolled in any course yet." : "");
   if (none) { courseId = null; return; }
-  picker.value = String(select || courses[0].id);
+  const wanted = select || Number(new URLSearchParams(location.search).get("course"));
+  picker.value = String(courses.some((course) => course.id === wanted) ? wanted : courses[0].id);
   await chooseCourse();
 }
 
 async function chooseCourse() {
   courseId = $("course").value;
+  const known = LANGUAGES.some(([code]) => code === courseLanguages[courseId]);
+  const choices = known ? LANGUAGES : [...LANGUAGES, [courseLanguages[courseId], courseLanguages[courseId]]];
+  $("language").replaceChildren(...choices.map(([code, name]) => option(code, name)));
+  $("language").value = courseLanguages[courseId] || "";
   clearInterval(polling);
   polling = null;
   $("answer").hidden = true;
@@ -284,6 +304,32 @@ async function chooseCourse() {
   show("ask-message", "");
   show("upload-message", "");
   await Promise.all([refresh(), loadPeople()]);
+}
+
+async function setLanguage() {
+  try {
+    const language = $("language").value;
+    await api(base() + "/language", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language: language || null }),
+    });
+    courseLanguages[courseId] = language;
+    show("course-message", "Videos processed from now on are transcribed in this language; "
+      + "ones already transcribed keep their transcript.");
+  } catch (e) {
+    show("course-message", e.message, "error");
+  }
+}
+
+async function showLaunchLink() {
+  try {
+    const link = await api(base() + "/launch-link?days=30");
+    show("course-message", "Paste this into Moodle as a URL resource (works for 30 days): " + link.url);
+  } catch (e) {
+    show("course-message", e.message === "Not Found"
+      ? "Moodle links are off: see docs/MOODLE.md." : e.message, "error");
+  }
 }
 
 async function createCourse(event) {
@@ -373,6 +419,8 @@ async function start() {
   $("who").textContent = accounts ? user.username + " (" + user.role + ")" : "";
   $("logout-button").hidden = !accounts;
   $("course-form").hidden = !instructor;
+  $("language-label").hidden = !instructor;
+  $("launch-button").hidden = !instructor;
   $("upload-tools").hidden = !instructor;
   $("process-button").hidden = !instructor;
   try {
@@ -386,6 +434,8 @@ $("login-form").addEventListener("submit", login);
 $("logout-button").addEventListener("click", logout);
 $("course").addEventListener("change", chooseCourse);
 $("course-form").addEventListener("submit", createCourse);
+$("language").addEventListener("change", setLanguage);
+$("launch-button").addEventListener("click", showLaunchLink);
 $("enroll-button").addEventListener("click", () => {
   if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
 });

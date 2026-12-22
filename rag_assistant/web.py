@@ -12,11 +12,9 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 import threading
 import unicodedata
-from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,9 +24,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import answer, passwords
+from . import answer, passwords, vectorstore
 from .access import Access, create_user_command
-from .config import PARTIAL_FAILURE
+from .config import VECTOR_STORE
+from .jobs import JobRunner
+from .launch import LaunchSettings
 from .media import VIDEO_EXTENSIONS, is_video
 from .store import DB_NAME, DEFAULT_COURSE, Store
 
@@ -54,7 +54,6 @@ _MP4_ATOMS = {b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip", b"pnot"}
 _WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
                     *(f"LPT{n}" for n in range(1, 10))}
 _BAD_NAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
-_PROGRESS = re.compile(r"PROGRESS (\d+)/(\d+)")
 _AUDIO_NUMBER = re.compile(r"(\d+)_.*\.mp3$")
 SIGNATURE_BYTES = 12
 
@@ -104,85 +103,17 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
-class Job:
-    """The processing run: the three stages, one after another, one run at a time."""
-
-    def __init__(self, library, scripts):
-        self._library = library
-        self._scripts = scripts
-        self._lock = threading.Lock()
-        self._state = {
-            "state": "idle", "stage": "", "stage_number": 0, "stage_count": len(scripts),
-            "done": 0, "total": 0, "message": "", "warnings": [],
-        }
-
-    def snapshot(self):
-        with self._lock:
-            return {**self._state, "warnings": list(self._state["warnings"])}
-
-    def running(self):
-        return self.snapshot()["state"] == "running"
-
-    def start(self, on_finished):
-        """Begin a run; False when one is already under way."""
-        with self._lock:
-            if self._state["state"] == "running":
-                return False
-            self._state.update(
-                state="running", stage="", stage_number=0, done=0, total=0,
-                message="", warnings=[])
-        threading.Thread(target=self._run, args=(on_finished,), daemon=True).start()
-        return True
-
-    def _set(self, **fields):
-        with self._lock:
-            self._state.update(fields)
-
-    def _run(self, on_finished):
-        try:
-            state, message = self._run_stages()
-            if state == "done":
-                on_finished()
-        except Exception as e:  # whatever goes wrong, the run must end rather than stay "running"
-            state, message = "failed", f"{self.snapshot()['stage'] or 'The run'} stopped: {e}"
-        self._set(state=state, message=message)
-
-    def _run_stages(self):
-        env = {**os.environ, "PYTHONUTF8": "1"}
-        for number, (script, label) in enumerate(self._scripts, 1):
-            self._set(stage=label, stage_number=number, done=0, total=0)
-            tail = deque(maxlen=8)
-            process = subprocess.Popen(
-                [sys.executable, "-u", str(script)], cwd=self._library, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
-            )
-            for line in process.stdout:
-                match = _PROGRESS.fullmatch(line.strip())
-                if match:
-                    self._set(done=int(match[1]), total=int(match[2]))
-                elif line.strip():
-                    tail.append(line.rstrip())
-            code = process.wait()
-            if code == PARTIAL_FAILURE:
-                with self._lock:
-                    self._state["warnings"].append(f"{label}: some files failed; the rest went on.")
-            elif code != 0:
-                detail = "\n".join(tail)
-                return "failed", f"{label} failed (exit {code}).\n{detail}".strip()
-        return "done", ""
-
-
 class Library:
     """The folder the app serves, and what has been loaded from it."""
 
-    def __init__(self, root, max_upload_bytes, session_factory, scripts):
+    def __init__(self, root, max_upload_bytes, session_factory, course_id, jobs):
         self.root = Path(root).resolve()
         self.videos = self.root / "videos"
         self.audios = self.root / "audios"
         self.max_upload_bytes = max_upload_bytes
         self.session_factory = session_factory
-        self.job = Job(self.root, scripts)
+        self.course_id = course_id
+        self.jobs = jobs
         self.index = None
         self.index_problem = ""
         self._uploading = set()
@@ -212,7 +143,7 @@ class Library:
         """
         key = _name_key(name)
         with self._lock:
-            if self.job.running():
+            if self.jobs.active(self.course_id):
                 return "Videos are processing; upload when they are done."
             if key in self._uploading:
                 return "A video with that name is being uploaded."
@@ -226,13 +157,16 @@ class Library:
             self._uploading.discard(_name_key(name))
 
     def start_processing(self):
-        """Begin processing; "busy", "empty" or "started"."""
+        """Queue processing; "busy", "empty" or "queued"."""
         with self._lock:
             if self._uploading:
                 return "busy"
             if not self.video_files():
                 return "empty"
-            return "started" if self.job.start(self.reload_index) else "busy"
+            return "queued" if self.jobs.submit(self.course_id) else "busy"
+
+    def job_snapshot(self):
+        return self.jobs.snapshot(self.course_id)
 
     def video_files(self):
         return sorted(
@@ -291,7 +225,6 @@ class Libraries:
 
     The default course is the library folder itself; every other course has
     its own folder, courses/<id>/, with its own videos, transcripts and index.
-    Only one course processes at a time: a run is heavy on the machine.
     """
 
     def __init__(self, root, make_library):
@@ -305,51 +238,55 @@ class Libraries:
             if course_id not in self._libraries:
                 folder = self._root if course_id == DEFAULT_COURSE else self._root / "courses" / str(course_id)
                 folder.mkdir(parents=True, exist_ok=True)
-                self._libraries[course_id] = self._make_library(folder)
+                self._libraries[course_id] = self._make_library(folder, course_id)
             return self._libraries[course_id]
-
-    def start_processing(self, lib):
-        """Begin processing `lib`; "elsewhere" when another course is being processed."""
-        with self._lock:
-            if any(other is not lib and other.job.running() for other in self._libraries.values()):
-                return "elsewhere"
-            return lib.start_processing()
 
 
 def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=answer.new_session,
-               scripts=None, accounts=False, scrypt_n=passwords.N):
+               scripts=None, accounts=False, scrypt_n=passwords.N, launch=None):
     """The web app serving the library in `library`.
 
     `session_factory` makes the requests session used to reach Ollama, and
     `scripts` is the (path, label) list of stages to run; both exist so the
     tests can stand in for Ollama and the heavy stages. `accounts` turns on
     sign-in, roles and per-course access (see access.py); `scrypt_n` is the
-    password hashing cost, lowered by tests only.
+    password hashing cost, lowered by tests only. `launch` is a LaunchSettings
+    (launch.py) that opens the app to signed links from another site; without
+    it the app answers only on the loopback address and refuses to be framed.
     """
     scripts = scripts or [(SCRIPT_DIR / script, label) for script, label in STAGES]
+    store = Store(Path(library).resolve() / DB_NAME)
+    jobs = JobRunner(store, lambda course_id: libraries.get(course_id), scripts)
     libraries = Libraries(
-        library, lambda folder: Library(folder, max_upload_bytes, session_factory, scripts))
-    access = Access(Store(Path(library).resolve() / DB_NAME), accounts, libraries.get, scrypt_n)
+        library, lambda folder, course_id: Library(folder, max_upload_bytes, session_factory, course_id, jobs))
+    access = Access(store, accounts, libraries.get, scrypt_n,
+                    secure_cookies=bool(launch and launch.public_url.startswith("https://")))
+    hosts = LOOPBACK_HOSTS | ({launch.host} if launch else set())
+    # Behind a proxy that rewrites Host, the browser's Origin is still the public address.
+    public_origins = {urlsplit(launch.public_url).netloc.lower()} if launch else set()
+    ancestors = " ".join(launch.embed_origins) if launch and launch.embed_origins else "'none'"
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.library = libraries.get(DEFAULT_COURSE)
     app.state.access = access
+    jobs.resume()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = request.headers.get("host", "")
         hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
-        if hostname.lower() not in LOOPBACK_HOSTS:
+        if hostname.lower() not in hosts:
             return JSONResponse({"detail": "This app answers only on localhost."}, status_code=400)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD") and origin is not None:
-            if urlsplit(origin).netloc.lower() != host.lower():
+            if urlsplit(origin).netloc.lower() not in {host.lower(), *public_origins}:
                 return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
+        if ancestors == "'none'":
+            response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; media-src 'self'; frame-ancestors 'none'")
+            f"default-src 'self'; media-src 'self'; frame-ancestors {ancestors}")
         return response
 
     @app.get("/")
@@ -369,7 +306,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             "videos": lib.video_listing(),
             "chunks": 0 if index is None else len(index.df),
             "index_problem": lib.index_problem,
-            "job": lib.job.snapshot(),
+            "job": lib.job_snapshot(),
             "max_upload_bytes": lib.max_upload_bytes,
         }
 
@@ -396,14 +333,12 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
 
     @lectures.post("/process", status_code=202)
     def process(lib: Library = Depends(access.writer)):
-        result = libraries.start_processing(lib)
-        if result == "elsewhere":
-            raise HTTPException(409, "Another course is being processed; wait for it to finish.")
+        result = lib.start_processing()
         if result == "empty":
             raise HTTPException(409, "Upload a video first.")
         if result == "busy":
-            raise HTTPException(409, "Videos are uploading or already processing.")
-        return lib.job.snapshot()
+            raise HTTPException(409, "Videos are uploading or already waiting to be processed.")
+        return lib.job_snapshot()
 
     @lectures.post("/ask")
     def ask(body: Question, request: Request, lib: Library = Depends(access.reader)):
@@ -440,6 +375,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     app.include_router(lectures, prefix="/api")
     app.include_router(lectures, prefix="/api/courses/{course_id:int}")
     app.include_router(access.router(), prefix="/api")
+    if launch:
+        app.include_router(launch.build(access).router(), prefix="/api")
     return app
 
 
@@ -493,11 +430,75 @@ def _sources(lib, rows, api_prefix="/api"):
     return sources[:SOURCE_LIMIT]
 
 
+def migrate_index_command(root, only_missing=False):
+    """Copy the index of the library and of each course into its vector store; the exit code.
+
+    With `only_missing`, a folder that already has a store is left alone.
+    """
+    root = Path(root)
+    folders = [root, *sorted(path for path in (root / "courses").glob("*") if path.is_dir())]
+    code = 0
+    for folder in folders:
+        if only_missing and (folder / vectorstore.STORE_NAME).exists():
+            continue
+        try:
+            chunks = answer.migrate_index(folder)
+        except answer.IndexRejected as e:
+            print(f"[ERROR] {folder}: the index was not copied: {e}", file=sys.stderr)
+            code = 1
+            continue
+        if chunks:
+            print(f"{folder}: {chunks} chunks copied to {vectorstore.STORE_NAME}")
+    return code
+
+
+def launch_settings_from_environment(port):
+    """The LaunchSettings the environment asks for, or None; ValueError if it is set up wrongly."""
+    secret = os.environ.get("RAG_LAUNCH_SECRET", "")
+    if not secret:
+        return None
+    origins = os.environ.get("RAG_EMBED_ORIGINS", "").replace(",", " ").split()
+    return LaunchSettings(secret, os.environ.get("RAG_PUBLIC_URL", f"http://{HOST}:{port}"), origins)
+
+
+def launch_link_command(argv, root):
+    """`python webapp.py launch-link COURSE_ID [--days N] [--embed]`; the exit code."""
+    args = list(argv)
+    embed = "--embed" in args
+    args = [arg for arg in args if arg != "--embed"]
+    days = 30
+    if "--days" in args:
+        at = args.index("--days")
+        try:
+            days = int(args[at + 1])
+        except (IndexError, ValueError):
+            days = 0
+        del args[at:at + 2]
+    if len(args) != 1 or not args[0].isdigit():
+        print("usage: python webapp.py launch-link COURSE_ID [--days N] [--embed]", file=sys.stderr)
+        return 2
+    try:
+        settings = launch_settings_from_environment(os.environ.get("RAG_WEB_PORT", "8000"))
+        if settings is None:
+            raise ValueError("Set RAG_LAUNCH_SECRET first (and RAG_PUBLIC_URL, the address people use).")
+        if embed and not settings.embed_origins:
+            raise ValueError("--embed needs RAG_EMBED_ORIGINS, the site that will frame the page.")
+        course = Store(Path(root) / DB_NAME).course(int(args[0]))
+        if course is None:
+            raise ValueError("There is no such course.")
+        print(settings.build(Access(Store(Path(root) / DB_NAME), True, None)).url(course["id"], days, embed))
+    except ValueError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     """Serve the library on the loopback address; the script entry point.
 
     `create-user` instead adds an account (see access.py). Accounts are
-    switched on with RAG_ACCOUNTS=1.
+    switched on with RAG_ACCOUNTS=1. `migrate-index` copies each index into
+    a vector store (see vectorstore.py), which VECTOR_STORE=sqlite then uses.
     """
     argv = sys.argv[1:] if argv is None else argv
     root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
@@ -506,6 +507,10 @@ def main(argv=None):
     host = os.environ.get("RAG_WEB_HOST", HOST)
     if argv[:1] == ["create-user"]:
         sys.exit(create_user_command(argv[1:], root))
+    if argv[:1] == ["migrate-index"]:
+        sys.exit(migrate_index_command(root))
+    if argv[:1] == ["launch-link"]:
+        sys.exit(launch_link_command(argv[1:], root))
     try:
         port = int(os.environ.get("RAG_WEB_PORT", "8000"))
         upload_mb = int(os.environ.get("MAX_UPLOAD_MB", "2048"))
@@ -521,8 +526,20 @@ def main(argv=None):
         print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
               "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
         sys.exit(1)
+    try:
+        launch = launch_settings_from_environment(port)
+    except ValueError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        sys.exit(1)
+    if launch and not accounts:
+        print("[ERROR] RAG_LAUNCH_SECRET needs RAG_ACCOUNTS=1: a launch link signs in as an account.",
+              file=sys.stderr)
+        sys.exit(1)
+    if VECTOR_STORE == "sqlite":
+        # Libraries indexed before the store existed keep answering: copy each index in once.
+        migrate_index_command(root, only_missing=True)
     import uvicorn
 
     print(f"Open http://{HOST}:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts),
+    uvicorn.run(create_app(root, upload_mb * 1024 * 1024, accounts=accounts, launch=launch),
                 host=host, port=port, log_level="warning")

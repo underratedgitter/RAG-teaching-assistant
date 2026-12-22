@@ -70,6 +70,7 @@ ROOT_PARTIAL_FILES = (
     "chunks.json.partial",
     "embedding_matrix.npy.partial",
     "embedding_matrix.meta.json.partial",
+    "vectors.db.partial",
 )
 
 # Tkinter is not thread-safe, so worker threads queue their UI updates and
@@ -265,7 +266,7 @@ class RAGDashboard:
                 print(f"Warning: Could not clear {path}: {e}")
 
         for cache_name in ("embeddings.joblib", "chunks.json",
-                           "embedding_matrix.npy", "embedding_matrix.meta.json"):
+                           "embedding_matrix.npy", "embedding_matrix.meta.json", "vectors.db"):
             cache_path = os.path.join(self.base_dir, cache_name)
             try:
                 if os.path.exists(cache_path):

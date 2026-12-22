@@ -16,6 +16,7 @@ embeddings.joblib
 embedding_matrix.npy
 chunks.json
 embedding_matrix.meta.json
+vectors.db
 
 # Media folders (user content)
 videos/

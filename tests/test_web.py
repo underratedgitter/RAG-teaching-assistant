@@ -123,7 +123,7 @@ def wait_for_job(client, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         job = client.get("/api/status").json()["job"]
-        if job["state"] != "running":
+        if job["state"] not in ("queued", "running"):
             return job
         time.sleep(0.05)
     raise AssertionError("the job did not finish")
