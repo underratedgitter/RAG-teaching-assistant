@@ -204,12 +204,12 @@ def _progress(output):
 
 def _dashboard_loader(workspace):
     """The dashboard's real loader and matrix preparation, without Tk."""
-    tree = ast.parse((ROOT / "dashboard.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "rag_assistant" / "dashboard.py").read_text(encoding="utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RAGDashboard")
     body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "load_embeddings"]
     os.environ["EMBED_MODEL"] = workspace.env["EMBED_MODEL"]
     ns = answer_stage()
-    exec(compile(ast.Module(body=body, type_ignores=[]), "dashboard.py", "exec"), ns)
+    exec(compile(ast.Module(body=body, type_ignores=[]), "rag_assistant/dashboard.py", "exec"), ns)
     app = SimpleNamespace(base_dir=str(workspace.root), df=None, embedding_matrix=None)
     ns["load_embeddings"](app)
     return app

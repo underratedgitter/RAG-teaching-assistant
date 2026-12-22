@@ -430,7 +430,7 @@ def test_matrix_from_another_corpus_is_rejected():
 # ── the scripts stay importable/parseable ───────────────────────────────────
 
 @pytest.mark.parametrize(
-    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py",
+    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py", "rag_assistant/dashboard.py",
      "rag_assistant/ingest.py", "rag_assistant/transcribe.py", "rag_assistant/index.py",
      "rag_assistant/answer.py", "rag_assistant/config.py"]
 )
@@ -455,7 +455,7 @@ def test_open_folder_does_not_use_windows_only_api():
     Regression: the Open Folder button called it unconditionally and raised
     AttributeError on any non-Windows machine.
     """
-    src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
+    src = (ROOT / "rag_assistant/dashboard.py").read_text(encoding="utf-8")
     lines = src.splitlines()
     calls = [n for n, line in enumerate(lines, 1)
              if re.search(r"os\.startfile\s*\(", line)]
@@ -735,7 +735,7 @@ def test_the_helpers_run_no_pipeline_code(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py",
+    "script", ["video_to_mp3.py", "mp3_to_json.py", "preprocess_json.py", "dashboard.py", "rag_assistant/dashboard.py",
      "rag_assistant/ingest.py", "rag_assistant/transcribe.py", "rag_assistant/index.py",
      "rag_assistant/answer.py", "rag_assistant/config.py"]
 )
@@ -783,7 +783,7 @@ def test_torch_is_no_longer_a_dependency():
     reqs = [ln.split("#")[0].strip()
             for ln in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert not any(ln.startswith("torch") for ln in reqs if ln)
-    for script in ("rag_assistant/transcribe.py", "rag_assistant/index.py", "dashboard.py"):
+    for script in ("rag_assistant/transcribe.py", "rag_assistant/index.py", "rag_assistant/dashboard.py"):
         assert "import torch" not in (ROOT / script).read_text(encoding="utf-8")
 
 

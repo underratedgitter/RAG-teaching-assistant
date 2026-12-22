@@ -24,7 +24,7 @@ _METHODS = {"load_embeddings"}
 
 def _namespace(monkeypatch, embed_model="current"):
     """Exec the loader and the answer-stage code it calls into a stub namespace."""
-    path = ROOT / "dashboard.py"
+    path = ROOT / "rag_assistant" / "dashboard.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     cls = next(
         node for node in tree.body

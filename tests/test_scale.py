@@ -18,7 +18,7 @@ import numpy as np
 import preflight
 from _pipeline import answer_stage
 
-DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
+DASHBOARD = Path(__file__).parents[1] / "rag_assistant" / "dashboard.py"
 
 ROWS = 50_000
 DIM = 256            # smaller than nomic-embed-text's 768 to keep the suite light

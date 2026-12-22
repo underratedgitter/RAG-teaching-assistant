@@ -8,7 +8,7 @@ import media
 from _pipeline import TRANSCRIBE, load
 
 ROOT = Path(__file__).parent.parent
-SCRIPTS = ["rag_assistant/ingest.py", "dashboard.py", "rag_assistant/transcribe.py"]
+SCRIPTS = ["rag_assistant/ingest.py", "rag_assistant/dashboard.py", "rag_assistant/transcribe.py"]
 
 
 @pytest.mark.parametrize("name", [
