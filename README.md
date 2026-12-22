@@ -344,6 +344,7 @@ Makefile              make start / make check / make eval
 evals/                synthetic lectures, questions and the retrieval and faithfulness measurements
 tests/                pipeline, dashboard, audio and crash-safety tests
 tests/_pipeline.py    shared loader compiling script definitions in isolation
+pyproject.toml        package metadata, ruff and pytest settings
 requirements.txt      runtime dependencies
 requirements-web.txt  adds FastAPI and uvicorn for the web app
 requirements-rerank.txt  adds the optional reranker

@@ -61,7 +61,7 @@ jobs:
       # only break at runtime (a refactor once left `star`, `ou` and
       # `chunk_coun` behind and every test still passed).
       - name: Check for undefined names and other pyflakes errors
-        run: ruff check . --select F
+        run: ruff check .
 
       # Report only: every rule, summarised by count, never failing the build.
       - name: Ruff report on all rules (informational)
@@ -69,6 +69,16 @@ jobs:
 
       - name: Run tests
         run: pytest tests/ -q
+
+      # The wheel is built and imported away from the checkout, so a file
+      # missing from the package fails here.
+      - name: Build the package
+        if: matrix.python-version == '3.12'
+        run: |
+          pip wheel --quiet --no-deps --wheel-dir "$RUNNER_TEMP/dist" .
+          pip install --quiet --no-deps --target "$RUNNER_TEMP/site" "$RUNNER_TEMP"/dist/*.whl
+          cd "$RUNNER_TEMP"
+          PYTHONPATH=site python -c "import rag_assistant.web as web; assert 'site' in web.__file__; assert (web.Path(web.__file__).parent / 'web_static' / 'index.html').is_file()"
 
       # What a user runs first: scripts/start.sh sets up its own venv, runs
       # the preflight checks and confirms the dashboard imports, without
