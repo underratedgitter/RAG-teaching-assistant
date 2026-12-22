@@ -44,7 +44,6 @@ STAGES = (
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 MAX_NAME_LENGTH = 200
-CHUNK_BYTES = 1024 * 1024
 SOURCE_LIMIT = 3            # as many passages as the "Sources:" line names
 
 MEDIA_TYPES = {
