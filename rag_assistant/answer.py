@@ -18,9 +18,10 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 
-from . import preflight, vectorstore
+from . import preflight, rerank, vectorstore
 from .config import (
-    ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, VECTOR_STORE,
+    ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
+    VECTOR_STORE,
 )
 from .keywords import KeywordIndex
 
@@ -541,16 +542,19 @@ def ask(index, question, session, log=None):
 
         log(f"Searching... (top {TOP_K} results)")
 
-        cand, sims, by_word = rank(index, question, q_embed, TOP_K)
+        depth = max(TOP_K, rerank.RERANK_DEPTH) if RERANK_MODEL else TOP_K
+        cand, sims, by_word = rank(index, question, q_embed, depth)
 
         # Sharing a word is weak evidence that the lectures cover a question,
         # so that is still judged by similarity alone. Once they do, a chunk
         # that has the question's words is kept even if its similarity is low.
         fallback = not (sims > SIMILARITY_THRESHOLD).any()
-        if fallback:
-            top_idx = cand[:FALLBACK_K]
-        else:
-            top_idx = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
+        if not fallback:
+            cand = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
+        if RERANK_MODEL:
+            log("Reranking...")
+            cand = [cand[i] for i in rerank.reorder(question, index.df["text"].iloc[cand].astype(str).tolist(), log)]
+        top_idx = cand[:FALLBACK_K if fallback else TOP_K]
 
         # The scores of the chunks that are actually used, so a cut-off
         # that is wrong for this embedding model is visible instead of

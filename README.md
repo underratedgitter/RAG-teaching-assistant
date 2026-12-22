@@ -156,6 +156,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `EMBED_MODEL` | `nomic-embed-text` | an Ollama model name | embedding model |
 | `EMBED_CONCURRENCY` | `3` | whole number, 1-32 | embedding batches in flight at once |
 | `ANSWER_MODEL` | `qwen2.5:1.5b` | an Ollama model name | answering model |
+| `RERANK_MODEL` | unset (off) | a cross-encoder name [fastembed supports](https://qdrant.github.io/fastembed/examples/Supported_Models/) | reorders the best 24 chunks before the top 8 are used; see Reranking below |
 | `NUM_PREDICT` | `300` | whole number, 16-4096 | most tokens the model may write for one answer; an answer that reaches it ends with `[answer truncated]` |
 | `SIMILARITY_THRESHOLD` | `0.3` | number, -1 to 1 | cosine similarity below which a chunk is treated as unrelated, unless keyword search found it |
 | `TOP_K` | `8` | whole number, 1-100 | chunks passed to the model as context |
@@ -164,6 +165,21 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `RAG_WEB_HOST` | `127.0.0.1` | an address to listen on | the web app's bind address; only the Docker image changes it (see [INSTALL](docs/INSTALL.md#docker)) |
 | `RAG_AUTO_PULL` | unset | `0`, `1` | `1` lets `preflight.py` (and so the launcher) pull missing Ollama models without asking |
 | `CLEAR_ON_START` | unset | `0`, `1` | `1` wipes the derived work (audio, transcripts, embeddings) on launch, for a clean demo; `videos/` is kept |
+
+### Reranking
+
+Off by default. A cross-encoder reads the question together with each of the best 24 chunks and puts the ones that
+answer it first, before the top `TOP_K` go to the answer model. To turn it on:
+
+```bash
+pip install -r requirements-rerank.txt
+export RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-v2      # 80 MB, English
+export FASTEMBED_CACHE_PATH=~/.cache/fastembed         # the default is a temporary folder
+```
+
+The first question downloads the model from Hugging Face; after that it is read from the cache folder. If the package or
+the model is missing, answers use the search order and the terminal says why. The Docker image does not include it.
+`make eval` shows whether it helps.
 
 ### Startup checks
 
@@ -287,6 +303,7 @@ rag_assistant/transcribe.py  faster-whisper transcription with timestamps, model
 rag_assistant/index.py       segment merging, batched embeddings, retry logic
 rag_assistant/answer.py      loading the index, dot-product retrieval, prompt assembly, the answer
 rag_assistant/keywords.py    keyword search (BM25) over the chunks
+rag_assistant/rerank.py      the optional reranker
 rag_assistant/config.py      the Ollama and model settings every stage shares
 rag_assistant/preflight.py   startup checks, settings validation, readable Ollama errors
 rag_assistant/media.py       the one list of video extensions
@@ -316,6 +333,7 @@ tests/                pipeline, dashboard, audio and crash-safety tests
 tests/_pipeline.py    shared loader compiling script definitions in isolation
 requirements.txt      runtime dependencies
 requirements-web.txt  adds FastAPI and uvicorn for the web app
+requirements-rerank.txt  adds the optional reranker
 requirements-dev.txt  adds the pinned test and lint tools CI uses
 project_blueprint.txt older design notes (predates the pickle-free storage)
 ```

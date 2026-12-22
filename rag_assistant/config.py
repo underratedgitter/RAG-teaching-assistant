@@ -13,6 +13,10 @@ OLLAMA_TIMEOUT = int(os.environ.get("OLLAMA_TIMEOUT", "120"))
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 ANSWER_MODEL = os.environ.get("ANSWER_MODEL", "qwen2.5:1.5b")
 
+# The cross-encoder that reorders the best chunks before they reach the answer
+# model; empty for none. See rerank.py.
+RERANK_MODEL = os.environ.get("RERANK_MODEL", "").strip()
+
 # nomic-embed-text and EmbeddingGemma (1 and 2) are trained with task
 # prefixes, and rank badly without them; Ollama does not add them. Other
 # embedding models take the raw text. DOCUMENT_PREFIX is what the index stage

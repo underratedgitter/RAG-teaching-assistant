@@ -42,12 +42,13 @@ def answer_stage(namespace=None):
     import requests
     from requests.adapters import HTTPAdapter
 
+    from rag_assistant import rerank
     from rag_assistant.keywords import KeywordIndex
 
     base = {
         "json": json, "os": os, "platform": platform, "re": re, "secrets": secrets,
         "dataclass": dataclass, "np": np, "pd": pd, "requests": requests,
-        "HTTPAdapter": HTTPAdapter, "KeywordIndex": KeywordIndex,
+        "HTTPAdapter": HTTPAdapter, "KeywordIndex": KeywordIndex, "rerank": rerank,
     }
     return load(
         ANSWER, functions="all", constants="all",
