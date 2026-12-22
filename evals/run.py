@@ -26,10 +26,11 @@ import requests
 
 from rag_assistant import answer, rerank
 from rag_assistant.config import (
-    ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
+    ANSWER_MODEL, CHUNK_CONTEXT, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
 )
+from rag_assistant.context import add_context
 from rag_assistant.index import create_embedding, merge_segments
-from rag_assistant.keywords import KeywordIndex
+from rag_assistant.keywords import KeywordIndex, searchable
 
 HERE = Path(__file__).parent
 K = 8                    # the default TOP_K: what the answer model is given
@@ -63,11 +64,17 @@ def load_questions(path=HERE / "questions.json"):
     return questions
 
 
-def load_chunks(folder=HERE / "lectures"):
-    """The lectures in `folder`, chunked the way the index stage chunks them."""
+def load_chunks(folder=HERE / "lectures", session=None):
+    """The lectures in `folder`, chunked the way the index stage chunks them.
+
+    With a session, Ollama also describes each section, as CHUNK_CONTEXT=1 does.
+    """
     chunks = []
     for path in sorted(Path(folder).glob("*.json")):
-        chunks += merge_segments(json.loads(path.read_text(encoding="utf-8"))["chunks"])
+        lecture = merge_segments(json.loads(path.read_text(encoding="utf-8"))["chunks"])
+        if session is not None:
+            add_context(lecture, session)
+        chunks += lecture
     return chunks
 
 
@@ -148,7 +155,14 @@ def main(argv=None, session_factory=answer.new_session):
         parser.error("--answers needs Ollama's embeddings, so it cannot be used with --stand-in")
 
     questions, chunks = load_questions(), load_chunks()
-    passages = [DOCUMENT_PREFIX + chunk["text"] for chunk in chunks]
+    if CHUNK_CONTEXT and not args.stand_in:
+        try:
+            with session_factory() as session:
+                chunks = load_chunks(session=session)
+            print(f"Chunk context: described by {ANSWER_MODEL}")
+        except requests.exceptions.ConnectionError:
+            print("Chunk context: none, it needs Ollama")
+    passages = [DOCUMENT_PREFIX + searchable(chunk) for chunk in chunks]
     asked = [QUERY_PREFIX + q.question for q in questions]
     vectors = None
     if not args.stand_in:
@@ -159,11 +173,11 @@ def main(argv=None, session_factory=answer.new_session):
             print(f"Ollama could not embed with {EMBED_MODEL}: {type(e).__name__}")
     measured = vectors is not None
     if not measured:
-        vectors = stand_in_embedding([chunk["text"] for chunk in chunks] + [q.question for q in questions])
+        vectors = stand_in_embedding([searchable(chunk) for chunk in chunks] + [q.question for q in questions])
         print("Embeddings: stand-in (shared words only; not comparable with a real model)")
     vectors = np.asarray(vectors, dtype=np.float32)
     index = answer.Index(pd.DataFrame(chunks), answer.normalise_matrix(vectors[:len(chunks)]),
-                         KeywordIndex(chunk["text"] for chunk in chunks))
+                         KeywordIndex(searchable(chunk) for chunk in chunks))
     by_meaning = answer.Index(index.df, index.matrix)
     queries = vectors[len(chunks):]
 

@@ -17,6 +17,10 @@ ANSWER_MODEL = os.environ.get("ANSWER_MODEL", "qwen2.5:1.5b")
 # model; empty for none. See rerank.py.
 RERANK_MODEL = os.environ.get("RERANK_MODEL", "").strip()
 
+# "1" has the index stage describe each section of a lecture and search the
+# description with the chunk. See context.py.
+CHUNK_CONTEXT = os.environ.get("CHUNK_CONTEXT", "").strip() == "1"
+
 # nomic-embed-text and EmbeddingGemma (1 and 2) are trained with task
 # prefixes, and rank badly without them; Ollama does not add them. Other
 # embedding models take the raw text. DOCUMENT_PREFIX is what the index stage

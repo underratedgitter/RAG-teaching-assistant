@@ -25,8 +25,10 @@ from urllib3.util.retry import Retry
 from . import vectorstore
 from .answer import normalise_matrix
 from .config import (
-    DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE, VECTOR_STORE,
+    CHUNK_CONTEXT, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, PARTIAL_FAILURE, VECTOR_STORE,
 )
+from .context import add_context
+from .keywords import searchable
 
 # Batches in flight at once. Ollama serialises work internally, so a few is
 # plenty — this is about not leaving the GPU idle between requests.
@@ -88,18 +90,19 @@ def save_cached(json_file, texts, embeddings):
 
 
 def prune_cache(json_files):
-    """Delete cached embeddings whose transcript is gone.
+    """Delete cached embeddings and section descriptions whose transcript is gone.
 
     A lecture whose video was deleted has its transcript moved out of
     jsons/, and its cache would otherwise sit in .embed_cache/ for good.
     """
-    wanted = {f"{name}.npz" for name in json_files}
+    kinds = (".npz", ".context.json")
+    wanted = {name + kind for name in json_files for kind in kinds}
     try:
         cached = os.listdir(CACHE_DIR)
     except OSError:
         return
     for name in cached:
-        if name.endswith(".npz") and name not in wanted:
+        if name.endswith(kinds) and name not in wanted:
             try:
                 os.remove(os.path.join(CACHE_DIR, name))
             except OSError as e:
@@ -405,8 +408,13 @@ def run():
             # changed transcript or a different model invalidates itself. The
             # hash covers the prefixed text, so switching the task prefix cannot
             # reuse vectors that were embedded without it.
-            texts = [DOCUMENT_PREFIX + c['text'] for c in merged_chunks]
-            embeddings = load_cached(json_file, texts)
+            described = True
+            if CHUNK_CONTEXT:
+                with _make_session() as session:
+                    described = add_context(merged_chunks, None if ollama_down else session,
+                                            os.path.join(CACHE_DIR, f"{json_file}.context.json"))
+            texts = [DOCUMENT_PREFIX + searchable(c) for c in merged_chunks]
+            embeddings = load_cached(json_file, texts) if described else None
             if embeddings is None:
                 if ollama_down:
                     # Later files may still have cached embeddings, so they are
@@ -479,7 +487,7 @@ def run():
     # text (with its task prefix) and the embedding model, so a matrix from
     # another run cannot be mistaken for this one even when both happen to have
     # the same number of rows.
-    corpus_id = cache_key([DOCUMENT_PREFIX + chunk["text"] for chunk in my_dicts])
+    corpus_id = cache_key([DOCUMENT_PREFIX + searchable(chunk) for chunk in my_dicts])
 
     print("[*] Saving embeddings...")
     save_artifacts(df, corpus_id)

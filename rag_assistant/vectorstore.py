@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .keywords import KeywordIndex
+from .keywords import KeywordIndex, searchable
 
 STORE_NAME = "vectors.db"
 FORMAT = 1
@@ -144,4 +144,4 @@ def read(path, model, document_prefix):
     df = pd.DataFrame.from_records(records)
     df.attrs["corpus_id"] = corpus_id
     df.attrs["embedding_model"] = model
-    return StoredIndex(df, path, dim, KeywordIndex(str(record.get("text", "")) for record in records))
+    return StoredIndex(df, path, dim, KeywordIndex(searchable(record) for record in records))

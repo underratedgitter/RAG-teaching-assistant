@@ -154,6 +154,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `OLLAMA_URL` | `http://localhost:11434` | an `http://` or `https://` address | where Ollama listens |
 | `OLLAMA_TIMEOUT` | `120` | whole number of seconds, 1-3600 | how long the dashboard and `preprocess_json.py` wait for Ollama to embed or write an answer; raise it on a slow machine |
 | `EMBED_MODEL` | `nomic-embed-text` | an Ollama model name | embedding model |
+| `CHUNK_CONTEXT` | `0` | `0`, `1` | `1` describes each section of a lecture and searches the description too; see Chunk context below |
 | `EMBED_CONCURRENCY` | `3` | whole number, 1-32 | embedding batches in flight at once |
 | `ANSWER_MODEL` | `qwen2.5:1.5b` | an Ollama model name | answering model |
 | `RERANK_MODEL` | unset (off) | a cross-encoder name [fastembed supports](https://qdrant.github.io/fastembed/examples/Supported_Models/) | reorders the best 24 chunks before the top 8 are used; see Reranking below |
@@ -165,6 +166,17 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `RAG_WEB_HOST` | `127.0.0.1` | an address to listen on | the web app's bind address; only the Docker image changes it (see [INSTALL](docs/INSTALL.md#docker)) |
 | `RAG_AUTO_PULL` | unset | `0`, `1` | `1` lets `preflight.py` (and so the launcher) pull missing Ollama models without asking |
 | `CLEAR_ON_START` | unset | `0`, `1` | `1` wipes the derived work (audio, transcripts, embeddings) on launch, for a clean demo; `videos/` is kept |
+
+### Chunk context
+
+A chunk from the middle of a lecture often never names its subject. With `CHUNK_CONTEXT=1`, Process Videos puts the
+lecture's title and one sentence on the surrounding section (6 chunks, about five minutes) in front of each chunk before
+it is embedded and keyword-searched. The sentence is written by `ANSWER_MODEL`, which must be pulled for that stage too.
+It is only searched: answers and sources still use the lecture's own words. Each section is described once and kept in
+`.embed_cache/`; if the model fails, the title is used alone and the next run tries again.
+
+It is off by default because switching it on or off re-embeds every lecture and adds one model call per section.
+Indexes made without it keep working.
 
 ### Reranking
 
@@ -304,6 +316,7 @@ rag_assistant/index.py       segment merging, batched embeddings, retry logic
 rag_assistant/answer.py      loading the index, dot-product retrieval, prompt assembly, the answer
 rag_assistant/keywords.py    keyword search (BM25) over the chunks
 rag_assistant/rerank.py      the optional reranker
+rag_assistant/context.py     the optional description of each section
 rag_assistant/config.py      the Ollama and model settings every stage shares
 rag_assistant/preflight.py   startup checks, settings validation, readable Ollama errors
 rag_assistant/media.py       the one list of video extensions

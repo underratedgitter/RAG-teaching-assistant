@@ -154,6 +154,7 @@ SETTINGS = (
     ("ANSWER_MODEL", _text, False),
     ("RERANK_MODEL", _text, True),
     ("VECTOR_STORE", _choice("files", "sqlite"), True),
+    ("CHUNK_CONTEXT", _choice("0", "1"), True),
     ("EMBED_CONCURRENCY", _integer(1, 32), False),
     ("SIMILARITY_THRESHOLD", _number(-1.0, 1.0), False),
     ("TOP_K", _integer(1, 100), False),

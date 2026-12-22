@@ -23,7 +23,7 @@ from .config import (
     ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
     VECTOR_STORE,
 )
-from .keywords import KeywordIndex
+from .keywords import KeywordIndex, searchable
 
 
 # Raise TOP_K to give the model more context at the cost of a longer prompt;
@@ -448,7 +448,7 @@ def _load_files(root):
         ):
             raise IndexRejected("the embedding matrix does not match the chunk count")
 
-        return Index(df, normalise_matrix(matrix), KeywordIndex(str(chunk.get("text", "")) for chunk in chunks))
+        return Index(df, normalise_matrix(matrix), KeywordIndex(searchable(chunk) for chunk in chunks))
     except FileNotFoundError:
         raise IndexRejected("the embedding matrix sidecar is missing")
     except (OSError, ValueError, KeyError, TypeError) as e:
