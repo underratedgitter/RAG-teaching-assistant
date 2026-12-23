@@ -13,6 +13,9 @@ chunks.json
 embedding_matrix.npy
 embedding_matrix.meta.json
 .sync_state
+*.tar
+.rag-*
+library-before-restore-*
 __pycache__
 *.pyc
 .pytest_cache

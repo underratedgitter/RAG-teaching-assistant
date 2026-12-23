@@ -14,6 +14,7 @@ import time
 from contextlib import closing, contextmanager
 
 DB_NAME = "webapp.db"
+DATA_VERSION = 1        # recorded in backups; raise it when an older app could not use the library any more
 ROLES = ("instructor", "student")
 DEFAULT_COURSE = 1      # the library folder itself; later courses live in courses/<id>/
 SESSION_SECONDS = 8 * 3600
