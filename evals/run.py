@@ -24,8 +24,10 @@ import numpy as np
 import pandas as pd
 import requests
 
-from rag_assistant import answer
-from rag_assistant.config import ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX
+from rag_assistant import answer, rerank
+from rag_assistant.config import (
+    ANSWER_MODEL, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
+)
 from rag_assistant.index import create_embedding, merge_segments
 from rag_assistant.keywords import KeywordIndex
 
@@ -167,10 +169,21 @@ def main(argv=None, session_factory=answer.new_session):
 
     wanted = [evidence(chunks, q) for q in questions]
     print(f"Retrieval: {len(questions)} questions over {len(chunks)} chunks (synthetic lectures)")
-    for ranking, ranked in (("cosine similarity", by_meaning), ("with keyword search", index)):
+    def found(ranked, depth):
+        return [answer.rank(ranked, q.question, vector, depth)[0]
+                for q, vector in zip(questions, queries, strict=True)]
+
+    results = {"cosine similarity": found(by_meaning, K), "with keyword search": found(index, K)}
+    if RERANK_MODEL:
+        problems = []
+        reranked = [[cand[i] for i in rerank.reorder(q.question, [chunks[c]["text"] for c in cand], problems.append)]
+                    for q, cand in zip(questions, found(index, rerank.RERANK_DEPTH), strict=True)]
+        if problems:
+            print(problems[0])
+        else:
+            results[f"reranked by {RERANK_MODEL}"] = reranked
+    for ranking, rankings in results.items():
         print(f" {ranking}")
-        rankings = [answer.rank(ranked, q.question, vector, K)[0]
-                    for q, vector in zip(questions, queries, strict=True)]
         _print_scores("all", retrieval_scores(rankings, wanted))
         for kind in KINDS:
             rows = [n for n, q in enumerate(questions) if q.kind == kind]

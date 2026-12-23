@@ -1,0 +1,4 @@
+# Optional: reorders the best chunks with a small local model before they are
+# used to answer. Off unless RERANK_MODEL is set; see README.md.
+-r requirements.txt
+fastembed>=0.10.0,<0.11
