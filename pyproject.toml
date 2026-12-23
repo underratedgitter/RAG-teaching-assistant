@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag-teaching-assistant"
+version = "0.1.0"
+description = "Ask questions about lecture videos and get answers with timestamps, all on your own computer"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+# The same as requirements-web.txt and requirements-rerank.txt; tests/test_packaging.py keeps them equal.
+web = ["fastapi>=0.168.0,<1", "uvicorn>=0.56.0,<1"]
+rerank = ["fastembed>=0.10.0,<0.11"]
+
+[tool.setuptools]
+packages = ["rag_assistant"]
+
+[tool.setuptools.package-data]
+rag_assistant = ["web_static/*"]
+
+# requirements.txt stays the one list: the launchers and the Docker image install it.
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.ruff.lint]
+select = ["F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
