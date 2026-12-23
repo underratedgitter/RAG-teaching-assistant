@@ -8,7 +8,7 @@
 faster-whisper>=1.2.1,<2
 # faster-whisper 1.2.1 calls av.open(metadata_errors=...), which PyAV 19
 # removed: without this cap every transcription fails with a TypeError.
-av>=11,<19
+av>=18.1.1,<19
 requests>=2.34.2,<3
 numpy>=2.4.6,<3
 pandas>=3.1.2,<4
