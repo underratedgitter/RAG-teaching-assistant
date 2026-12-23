@@ -23,13 +23,13 @@ updates:
     groups:
       docker:
         patterns: ['*']
-    # faster-whisper needs onnxruntime, which has no Python 3.15 wheels, so the
-    # image cannot install. Raise this once it has them and tests.yml covers
-    # 3.15. Any new Python also needs its version in the Dockerfile's
-    # LD_LIBRARY_PATH: CI does not notice if the CUDA libraries go missing.
+    # The Dockerfile's LD_LIBRARY_PATH hard-codes python3.12, and CI does not
+    # notice if the CUDA libraries go missing. Raise this once that path is
+    # updated. 3.15 must also wait for onnxruntime wheels, which faster-whisper
+    # needs, and for tests.yml to cover it.
     ignore:
       - dependency-name: python
-        versions: ['>=3.15']
+        versions: ['>=3.13']
 
   - package-ecosystem: github-actions
     directory: /
