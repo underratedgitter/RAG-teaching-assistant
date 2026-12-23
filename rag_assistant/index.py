@@ -47,6 +47,18 @@ def cache_key(texts):
     return h.hexdigest()
 
 
+def _matrix(vectors, rows):
+    """`vectors` as float32, checked: `rows` finite vectors of one width."""
+    array = np.asarray(vectors, dtype=np.float32)
+    if rows == 0 and not array.size:
+        return np.empty((0, 0), dtype=np.float32)
+    if array.ndim != 2 or array.shape[0] != rows or not array.shape[1]:
+        raise ValueError("Expected one non-empty vector of equal width per text")
+    if not np.isfinite(array).all():
+        raise ValueError("Embedding contains a non-finite value")
+    return array
+
+
 def load_cached(json_file, texts):
     """Embeddings from a previous run, if this file's text is unchanged."""
     path = os.path.join(CACHE_DIR, f"{json_file}.npz")
@@ -57,9 +69,8 @@ def load_cached(json_file, texts):
         with np.load(path, allow_pickle=False) as blob:
             key = blob["key"].item()
             embeddings = blob["embeddings"]
-            rows = embeddings.shape[0] if embeddings.ndim else 0
-            if key == cache_key(texts) and rows == len(texts):
-                return embeddings.tolist()
+            if key == cache_key(texts):
+                return _matrix(embeddings, len(texts)).tolist()
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         pass
     return None
@@ -70,9 +81,7 @@ def save_cached(json_file, texts, embeddings):
     path = os.path.join(CACHE_DIR, f"{json_file}.npz")
     tmp = path + ".partial"
     try:
-        array = np.asarray(embeddings, dtype=np.float32)
-        if array.ndim == 1:
-            array = array.reshape(len(texts), -1) if array.size else np.zeros((0, 0), dtype=np.float32)
+        array = _matrix(embeddings, len(texts))
         # The file object is passed to np.savez on purpose: given a filename,
         # numpy would append ".npz" to the temp path.
         with open(tmp, "wb") as handle:
@@ -235,6 +244,7 @@ def _vectors(response, texts):
     vectors = response.json()["embeddings"]
     if len(vectors) != len(texts):
         raise ValueError(f"Ollama returned {len(vectors)} embeddings for {len(texts)} texts")
+    _matrix(vectors, len(texts))
     return vectors
 
 
@@ -415,6 +425,10 @@ def run():
                                             os.path.join(CACHE_DIR, f"{json_file}.context.json"))
             texts = [DOCUMENT_PREFIX + searchable(c) for c in merged_chunks]
             embeddings = load_cached(json_file, texts) if described else None
+            # Every row of the index has one width; a cached file that differs is embedded again.
+            width = len(my_dicts[0]["embedding"]) if my_dicts else None
+            if embeddings and width is not None and len(embeddings[0]) != width:
+                embeddings = None
             if embeddings is None:
                 if ollama_down:
                     # Later files may still have cached embeddings, so they are
@@ -423,6 +437,8 @@ def run():
                     not_tried += 1
                     continue
                 embeddings = create_embedding(texts, batch_size=128)
+                if embeddings and width is not None and len(embeddings[0]) != width:
+                    raise ValueError("Embedding width differs from the other transcripts")
                 save_cached(json_file, texts, embeddings)
             else:
                 cached_files += 1
