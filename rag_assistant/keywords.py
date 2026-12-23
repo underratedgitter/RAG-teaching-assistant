@@ -26,6 +26,12 @@ def words(text):
     return _WORD.findall(text.casefold())
 
 
+def searchable(chunk):
+    """The text a chunk record is found by: its own, after its context if it has one (see context.py)."""
+    text = str(chunk.get("text", ""))
+    return f"{chunk['context']}\n{text}" if chunk.get("context") else text
+
+
 class KeywordIndex:
     """The words of every text, ready to score a question against all of them."""
 
