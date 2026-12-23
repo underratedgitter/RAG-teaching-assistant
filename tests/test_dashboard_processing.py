@@ -23,7 +23,7 @@ import pytest
 import preflight
 from _pipeline import CONFIG, load
 
-DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
+DASHBOARD = Path(__file__).parents[1] / "rag_assistant" / "dashboard.py"
 
 pytestmark = pytest.mark.skipif(
     sys.platform.startswith("win"), reason="the stand-in stages are POSIX process trees"

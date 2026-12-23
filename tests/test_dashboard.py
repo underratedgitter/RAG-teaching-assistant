@@ -1,6 +1,6 @@
 """Exercise the dashboard's helpers and callbacks without starting Tk.
 
-dashboard.py imports tkinter and builds a window at import time, so the
+rag_assistant/dashboard.py imports tkinter, which may be missing, so the
 pieces under test are pulled out of the source with ast and exec'd into a
 namespace of stubs. That keeps the tests fast and headless while still
 running the real code.
@@ -29,7 +29,7 @@ import media
 import preflight
 from _pipeline import answer_stage
 
-DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
+DASHBOARD = Path(__file__).parents[1] / "rag_assistant" / "dashboard.py"
 
 # The artifact the old pipeline wrote; it may be named, but never unpickled.
 LEGACY_ARTIFACT = "embeddings.joblib"

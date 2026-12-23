@@ -19,7 +19,7 @@ from requests.adapters import HTTPAdapter
 import preflight
 from _pipeline import answer_stage
 
-DASHBOARD = Path(__file__).parents[1] / "dashboard.py"
+DASHBOARD = Path(__file__).parents[1] / "rag_assistant" / "dashboard.py"
 
 # The only methods allowed to call self.root.after*: both run on the Tk thread.
 _POLLER = "_drain_ui_queue"

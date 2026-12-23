@@ -317,6 +317,7 @@ rag_assistant/answer.py      loading the index, dot-product retrieval, prompt as
 rag_assistant/keywords.py    keyword search (BM25) over the chunks
 rag_assistant/rerank.py      the optional reranker
 rag_assistant/context.py     the optional description of each section
+rag_assistant/dashboard.py   Tkinter UI (lite mode): buttons, cancel and progress; asks via rag_assistant.answer
 rag_assistant/config.py      the Ollama and model settings every stage shares
 rag_assistant/preflight.py   startup checks, settings validation, readable Ollama errors
 rag_assistant/media.py       the one list of video extensions
@@ -333,7 +334,7 @@ Dockerfile            the web app as a container image (ffmpeg included; Ollama 
 docker-compose.yml    the app plus Ollama, with volumes and health checks, published on 127.0.0.1 only
 docker-compose.gpu.yml  override that adds an NVIDIA GPU to both services
 docs/INSTALL.md       install guide: Docker, macOS, Linux, Windows, NVIDIA GPU
-dashboard.py          Tkinter UI (lite mode): buttons, cancel and progress; asks via rag_assistant.answer
+dashboard.py          `python dashboard.py`: opens the desktop window
 preflight.py          `python preflight.py`, the check the launchers run (same module as rag_assistant.preflight)
 media.py              the old import name for rag_assistant.media
 scripts/start.sh      one-command launcher: .venv, requirements, preflight, dashboard
