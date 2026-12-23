@@ -89,7 +89,7 @@ library in the new format (audio and transcripts are reused).
 (`embeddinggemma`, `embeddinggemma-2`) gets its own: `title: none | text: …`
 and `task: search result | query: …`. Other embedding models get the raw text.
 
-**4. `dashboard.py`** — a Tkinter interface. Your question is embedded, compared against every chunk by cosine similarity, and the top 8 above a 0.3 threshold are passed to `qwen2.5:1.5b` as context. If nothing clears the threshold it falls back to the best 3, and the model is told those scored as unrelated and to say the lectures do not cover the question unless an excerpt clearly answers it. Each answer ends with a "Sources:" line naming the lecture and M:SS–M:SS range of the best 3 chunks it was given, built from the retrieval results rather than from the model's text; after a fallback the same line is headed "Closest passages (low relevance):" instead, because those chunks are not what the answer rests on. The terminal shows the similarity scores of the chunks each answer used, which is what to look at when tuning `SIMILARITY_THRESHOLD`. Ollama silently drops the start of a prompt that overflows its context window, so each request sets `num_ctx` from the estimated prompt size plus `NUM_PREDICT` (rounded up to a multiple of 4096), excerpts are capped to a budget that keeps the whole request within 8192 tokens (lowest-ranked first to go, and the Sources line names only what was sent), and the best excerpt is placed last, next to the question. Instructions go in the system prompt, and the excerpts and the question are wrapped in per-request tags and treated as data, so text inside a lecture cannot pose as an instruction.
+**4. `dashboard.py`** — a Tkinter interface. Your question is embedded, compared against every chunk by cosine similarity; a keyword search (BM25, in memory, offline) ranks the same chunks by the question's own words, which finds acronyms and names that embeddings blur; the two rankings are merged by reciprocal rank fusion, and of the top 8 those above a 0.3 similarity threshold or found by keyword are passed to `qwen2.5:1.5b` as context. If no chunk clears the threshold, shared words or not, it falls back to the best 3, and the model is told those scored as unrelated and to say the lectures do not cover the question unless an excerpt clearly answers it. Each answer ends with a "Sources:" line naming the lecture and M:SS–M:SS range of the best 3 chunks it was given, built from the retrieval results rather than from the model's text; after a fallback the same line is headed "Closest passages (low relevance):" instead, because those chunks are not what the answer rests on. The terminal shows the similarity scores of the chunks each answer used, which is what to look at when tuning `SIMILARITY_THRESHOLD`. Ollama silently drops the start of a prompt that overflows its context window, so each request sets `num_ctx` from the estimated prompt size plus `NUM_PREDICT` (rounded up to a multiple of 4096), excerpts are capped to a budget that keeps the whole request within 8192 tokens (lowest-ranked first to go, and the Sources line names only what was sent), and the best excerpt is placed last, next to the question. Instructions go in the system prompt, and the excerpts and the question are wrapped in per-request tags and treated as data, so text inside a lecture cannot pose as an instruction.
 
 **Uploading from the dashboard.** **Upload Videos** copies the chosen files into `videos/` on a background thread, so a multi-gigabyte recording does not freeze the window. It checks that the disk has room for the whole selection first, logs `Uploading 2/5: name (1.8 GB)...` for each file, and keeps **Process Videos** disabled until the copy is done. Each file is copied to `videos/.<name>.partial` and renamed when complete; a copy that was interrupted (the window closed, power lost) leaves only that temp file, which is deleted the next time the dashboard starts.
 
@@ -157,7 +157,7 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `EMBED_CONCURRENCY` | `3` | whole number, 1-32 | embedding batches in flight at once |
 | `ANSWER_MODEL` | `qwen2.5:1.5b` | an Ollama model name | answering model |
 | `NUM_PREDICT` | `300` | whole number, 16-4096 | most tokens the model may write for one answer; an answer that reaches it ends with `[answer truncated]` |
-| `SIMILARITY_THRESHOLD` | `0.3` | number, -1 to 1 | cosine similarity below which a chunk is treated as unrelated |
+| `SIMILARITY_THRESHOLD` | `0.3` | number, -1 to 1 | cosine similarity below which a chunk is treated as unrelated, unless keyword search found it |
 | `TOP_K` | `8` | whole number, 1-100 | chunks passed to the model as context |
 | `FALLBACK_K` | `3` | whole number, 1-100 | chunks used when nothing clears the threshold |
 | `RAG_NO_GUI` | unset | `0`, `1` | `1` makes `scripts/start.sh` (or `start.ps1`) set up and check everything, then exit without opening the window |
@@ -286,6 +286,7 @@ rag_assistant/ingest.py      ffmpeg extraction, thread-pooled, resumable, atomic
 rag_assistant/transcribe.py  faster-whisper transcription with timestamps, model ladder
 rag_assistant/index.py       segment merging, batched embeddings, retry logic
 rag_assistant/answer.py      loading the index, dot-product retrieval, prompt assembly, the answer
+rag_assistant/keywords.py    keyword search (BM25) over the chunks
 rag_assistant/config.py      the Ollama and model settings every stage shares
 rag_assistant/preflight.py   startup checks, settings validation, readable Ollama errors
 rag_assistant/media.py       the one list of video extensions
@@ -350,6 +351,7 @@ say nothing about a real embedding model. Measured with the stand-in, over 35 ch
 | Ranking | recall@1 | recall@3 | recall@8 | MRR@8 |
 |---|---|---|---|---|
 | cosine similarity | 0.354 | 0.583 | 0.833 | 0.498 |
+| with keyword search (what the app does) | 0.479 | 0.771 | 0.875 | 0.625 |
 
 `python -m evals --answers` also writes an answer to each question with `ANSWER_MODEL` and reports faithfulness: the
 share of an answer's claims that the retrieved passages support, as

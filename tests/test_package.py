@@ -196,11 +196,12 @@ def test_ask_names_the_answer_model_when_generation_fails(settings, monkeypatch)
 
 
 def test_rank_gives_the_closest_chunks_best_first_and_every_similarity():
-    positions, similarities = answer.rank(_index(), [3.0, 4.0], 10)
+    positions, similarities, by_word = answer.rank(_index(), "q", [3.0, 4.0], 10)
 
-    assert list(positions) == [1, 0]
+    assert positions == [1, 0]
     np.testing.assert_allclose(similarities, [0.6, 0.8], atol=1e-6)
-    assert list(answer.rank(_index(), [3.0, 4.0], 1)[0]) == [1]
+    assert by_word == set()
+    assert answer.rank(_index(), "q", [3.0, 4.0], 1)[0] == [1]
 
 
 # ── the pipeline stages return their exit codes ─────────────────────────────

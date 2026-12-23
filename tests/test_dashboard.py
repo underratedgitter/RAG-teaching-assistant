@@ -664,6 +664,7 @@ def _answer_app(df, matrix):
     app = SimpleNamespace(
         df=df,
         embedding_matrix=matrix,
+        keywords=None,
         _new_session=lambda: session,
         _ui_queue=queue.Queue(),
         log_safe=logs.append,
