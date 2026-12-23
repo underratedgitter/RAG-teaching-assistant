@@ -180,6 +180,22 @@ def test_a_chunk_without_context_is_read_as_it_is(fastembed, use):
     assert not any("nan" in text for text in read)
 
 
+def test_the_evaluation_reranks_only_what_the_app_would(fastembed, use, monkeypatch):
+    """A chunk below the similarity threshold that shares no word with the question is not a candidate."""
+    use("small-model")
+    chunks = [{"number": "1", "title": "T", "start": 60 * i, "end": 60 * i + 30, "text": text}
+              for i, text in enumerate(("paging moves frames", "indexes sort rows", "slopes fit lines"))]
+    questions = [run.Question("What evicts?", kind, "1", 0, 30) for kind in run.KINDS]
+    monkeypatch.setattr(run, "load_chunks", lambda: chunks)
+    monkeypatch.setattr(run, "load_questions", lambda: questions)
+    monkeypatch.setattr(run, "create_embedding", lambda texts: [
+        [0.0, 1.0] if "indexes" in text or "slopes" in text else [1.0, 0.0] for text in texts])
+
+    assert run.main([]) == 0
+
+    assert _Encoder.seen == [["paging moves frames"]] * 2
+
+
 def test_the_model_is_loaded_once(fastembed, use):
     use("small-model")
     index = _index(0)

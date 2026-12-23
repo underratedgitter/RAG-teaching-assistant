@@ -201,15 +201,16 @@ def main(argv=None, session_factory=answer.new_session):
 
     wanted = [evidence(chunks, q) for q in questions]
     print(f"Retrieval: {len(questions)} questions over {len(chunks)} chunks (synthetic lectures)")
-    def found(ranked, depth):
-        return [answer.rank(ranked, q.question, vector, depth)[0]
+    def found(search, ranked, depth):
+        return [search(ranked, q.question, vector, depth)[0]
                 for q, vector in zip(questions, queries, strict=True)]
 
-    results = {"cosine similarity": found(by_meaning, K), "with keyword search": found(index, K)}
+    results = {"cosine similarity": found(answer.rank, by_meaning, K),
+               "with keyword search": found(answer.candidates, index, K)}
     if RERANK_MODEL:
         problems = []
         reranked = [[cand[i] for i in rerank.reorder(q.question, [chunks[c] for c in cand], problems.append)]
-                    for q, cand in zip(questions, found(index, rerank.RERANK_DEPTH), strict=True)]
+                    for q, cand in zip(questions, found(answer.candidates, index, rerank.RERANK_DEPTH), strict=True)]
         if problems:
             print(problems[0])
         else:

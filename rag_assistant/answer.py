@@ -522,6 +522,20 @@ def rank(index, question, vector, limit):
     return sorted(fused, key=fused.get, reverse=True)[:limit], sims, set(by_word)
 
 
+def candidates(index, question, vector, limit):
+    """The chunks of `rank` that may be used to answer, best first; every similarity; and whether none is close.
+
+    Sharing a word is weak evidence that the lectures cover a question, so that
+    is judged by similarity alone. Once they do, a chunk that has the question's
+    words is kept even if its similarity is low.
+    """
+    cand, sims, by_word = rank(index, question, vector, limit)
+    fallback = not (sims > SIMILARITY_THRESHOLD).any()
+    if not fallback:
+        cand = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
+    return cand, sims, fallback
+
+
 def ask(index, question, session, log=None):
     """Answer `question` from `index`, returning an Answer.
 
@@ -543,14 +557,7 @@ def ask(index, question, session, log=None):
         log(f"Searching... (top {TOP_K} results)")
 
         depth = max(TOP_K, rerank.RERANK_DEPTH) if RERANK_MODEL else TOP_K
-        cand, sims, by_word = rank(index, question, q_embed, depth)
-
-        # Sharing a word is weak evidence that the lectures cover a question,
-        # so that is still judged by similarity alone. Once they do, a chunk
-        # that has the question's words is kept even if its similarity is low.
-        fallback = not (sims > SIMILARITY_THRESHOLD).any()
-        if not fallback:
-            cand = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
+        cand, sims, fallback = candidates(index, question, q_embed, depth)
         if RERANK_MODEL:
             log("Reranking...")
             cand = [cand[i] for i in rerank.reorder(question, index.df.iloc[cand].to_dict("records"), log)]
