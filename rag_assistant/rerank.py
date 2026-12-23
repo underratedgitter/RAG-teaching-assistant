@@ -18,8 +18,15 @@ RERANK_DEPTH = 24
 # What the model is assumed to read when its tokenizer cannot be asked: 512
 # tokens, the usual size, less 8 for the special tokens and the line break
 # after the context. A token is taken to be one byte. Most are longer, so this
-# cuts more context than it has to, but not the chunk.
+# cuts more than it has to, but not the chunk.
 UNCOUNTED_BYTES = 512 - 8
+
+# What is over the model's limit is given up in this order: the context, then
+# the question down to this many tokens (some 45 English words), then the end
+# of the chunk. Without a tokenizer these are counted as four bytes each, the
+# usual size in English: at one byte, ordinary questions would be cut.
+MIN_QUESTION = 64
+BYTES_PER_TOKEN = 4
 
 _lock = threading.Lock()
 _loaded = {}        # model name -> (the encoder, or None; why there is none)
@@ -42,18 +49,59 @@ def _load():
         return _loaded[RERANK_MODEL]
 
 
+def _start(text, room):
+    """The start of `text` that fits in `room` UTF-8 bytes, ending on a whole character."""
+    return text.encode()[:max(room, 0)].decode(errors="ignore")
+
+
+def _own_text(chunk):
+    """A chunk's searchable text without its context."""
+    return searchable({**chunk, "context": ""})
+
+
+def _question(question, chunks, tokenizer):
+    """The question as the model reads it: whole, or cut so that the longest chunk keeps its end.
+
+    Every chunk is read with the same words, so that their scores compare. The
+    question is never cut below MIN_QUESTION tokens. A chunk that is too long
+    even beside those loses its own end, which the model cuts off.
+    """
+    if tokenizer is None:
+        longest = max((len(_own_text(chunk).encode()) for chunk in chunks), default=0)
+        return _start(question, max(UNCOUNTED_BYTES - longest, MIN_QUESTION * BYTES_PER_TOKEN))
+
+    def tokens(text):
+        return tokenizer.encode(text, add_special_tokens=False)
+
+    def size(text):
+        return sum(tokens(text).attention_mask)
+
+    if size(question) <= MIN_QUESTION:
+        return question
+    # One token stays free: _passage takes a pair at the limit for one that was cut.
+    window = tokenizer.truncation["max_length"] - tokenizer.num_special_tokens_to_add(True) - 1
+    room = max(window - max((size(_own_text(chunk)) for chunk in chunks), default=0), MIN_QUESTION)
+    if size(question) <= room:
+        return question
+    ends = [end for _, end in tokens(question).offsets if end][:room]
+    # Cut text can split into more tokens than it had, so what is left is counted again.
+    while ends and size(question[:ends[-1]]) > room:
+        ends.pop()
+    return question[:ends[-1]] if ends else ""
+
+
 def _passage(question, chunk, tokenizer):
     """The text the model reads for a chunk: its searchable text, with the context cut to fit.
 
     The model cuts what is over its limit from the end, where the chunk's own
     words are, so the context only gets the room the question and they leave.
     """
-    context, text = context_of(chunk), searchable({**chunk, "context": ""})
+    context, text = context_of(chunk), _own_text(chunk)
     if not context:
         return text
-    if tokenizer is None or not tokenizer.truncation:
-        room = max(UNCOUNTED_BYTES - len(f"{question}{text}".encode()), 0)
-        return searchable({**chunk, "context": context.encode()[:room].decode(errors="ignore")})
+    if tokenizer is None:
+        room = UNCOUNTED_BYTES - len(f"{question}{text}".encode())
+        return searchable({**chunk, "context": _start(context, room)})
 
     limit = tokenizer.truncation["max_length"]
 
@@ -75,8 +123,11 @@ def reorder(question, chunks, log):
     if encoder is not None:
         try:
             tokenizer = getattr(getattr(encoder, "model", None), "tokenizer", None)
-            passages = [_passage(question, chunk, tokenizer) for chunk in chunks]
-            scores = [float(score) for score in encoder.rerank(question, passages)]
+            if tokenizer is not None and not tokenizer.truncation:
+                tokenizer = None        # it does not know the model's limit
+            asked = _question(question, chunks, tokenizer)
+            passages = [_passage(asked, chunk, tokenizer) for chunk in chunks]
+            scores = [float(score) for score in encoder.rerank(asked, passages)]
             return sorted(range(len(chunks)), key=scores.__getitem__, reverse=True)
         except Exception as e:          # the runtime failed on this input; the search order still answers
             problem = f"{RERANK_MODEL} failed: {e}"

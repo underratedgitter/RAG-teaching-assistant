@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from tokenizers import Tokenizer, models, pre_tokenizers, processors
+from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
 
 from evals import run
 from rag_assistant import answer, preflight, rerank
@@ -27,8 +27,10 @@ class _Ollama:
 
 def _tokenizer(limit=512):
     """A real tokenizer, set up as fastembed sets one up: a pair over the limit loses the end of its longer half."""
-    vocabulary = {"[UNK]": 0, "[CLS]": 1, "[SEP]": 2, "question": 3, "chunk": 4, ".": 5}
+    vocabulary = {"[UNK]": 0, "[CLS]": 1, "[SEP]": 2, "question": 3, "chunk": 4, ".": 5,
+                  "why": 6, "\u4e2d": 7, "\u6587": 8, "end": 9}
     tokenizer = Tokenizer(models.WordLevel(vocabulary, unk_token="[UNK]"))
+    tokenizer.normalizer = normalizers.BertNormalizer(lowercase=False)     # one token per Chinese character
     tokenizer.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
     tokenizer.post_processor = processors.BertProcessing(("[SEP]", 2), ("[CLS]", 1))
     tokenizer.enable_truncation(limit)
@@ -38,6 +40,7 @@ def _tokenizer(limit=512):
 class _Encoder:
     """Prefers texts with the word "answer", then the order it was given."""
     made = []
+    asked = []
     seen = []
     model = SimpleNamespace(tokenizer=_tokenizer())     # where fastembed keeps it
 
@@ -47,6 +50,7 @@ class _Encoder:
         self.made.append(name)
 
     def rerank(self, question, texts):
+        self.asked.append(question)
         self.seen.append(texts)
         if question == "breaks":
             raise RuntimeError("bad input")
@@ -61,6 +65,7 @@ def fastembed(monkeypatch):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
     monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(_Encoder, "made", [])
+    monkeypatch.setattr(_Encoder, "asked", [])
     monkeypatch.setattr(_Encoder, "seen", [])
 
 
@@ -165,6 +170,82 @@ def test_without_a_tokenizer_every_byte_counts_as_a_token(fastembed, use, monkey
     # 512 less 8 for special tokens, 100 and 200 leaves 204 bytes: 68 of these three-byte letters.
     assert _read("q" * 100, context="\u0915" * 300, text="t" * 200) == "\u0915" * 68 + "\n" + "t" * 200
     assert _read("q" * 100, context="about paging", text="t" * 900) == "t" * 900
+
+
+@pytest.fixture(params=["tokenizer", "bytes"])
+def either_way(request, fastembed, use, monkeypatch):
+    """A reranker whose tokenizer can be asked, and one whose cannot."""
+    use("small-model")
+    if request.param == "bytes":
+        monkeypatch.delattr(_Encoder, "model")
+    return request.param
+
+
+def _kept(passage):
+    """The question's and the chunk's tokens that the model is left with, for the question it was asked."""
+    pair = _tokenizer().encode(_Encoder.asked[-1], passage)
+    return [[token for token, part in zip(pair.tokens, pair.sequence_ids, strict=True) if part == half]
+            for half in (0, 1)]
+
+
+@pytest.mark.parametrize("context", ["", "about paging"])
+def test_a_long_question_gives_way_to_the_chunk(either_way, context):
+    question, text = "why " * 300, "\u4e2d\u6587 " * 150 + "end"
+
+    passage = _read(question, context=context, text=text)
+
+    assert passage == text      # the context went first
+    asked, read = _kept(passage)
+    assert read == ["\u4e2d", "\u6587"] * 150 + ["end"]
+    # 512 less the chunk, 3 special tokens and the spare one; without a tokenizer, the least it is cut to.
+    assert asked == ["why"] * (207 if either_way == "tokenizer" else 64)
+
+
+@pytest.mark.parametrize("chunk_words", [5, 600])
+def test_a_short_question_is_never_cut(either_way, chunk_words):
+    question = "What does the TLB cache, and why is a miss so much slower than a hit? "
+
+    _read(question, text="chunk " * chunk_words)
+
+    assert _Encoder.asked == [question]
+
+
+def test_a_long_question_that_fits_is_not_cut(either_way):
+    question = "why " * 100
+
+    _read(question, text="chunk " * 10)
+
+    assert _Encoder.asked == [question]
+
+
+def test_a_chunk_longer_than_the_window_leaves_the_question_its_least(either_way):
+    passage = _read("why " * 300, context="about paging", text="chunk " * 600)
+
+    assert passage == "chunk " * 600
+    assert _kept(passage) == [["why"] * 64, ["chunk"] * (512 - 3 - 64)]
+
+
+def test_a_question_is_cut_between_characters(either_way):
+    question = "\u4e2d\u6587" * 200
+
+    _read(question, text="chunk " * 600)
+
+    [asked] = _Encoder.asked
+    assert asked and question.startswith(asked) and len(asked) == (64 if either_way == "tokenizer" else 85)
+
+
+def test_only_the_reranker_gets_the_cut_question(fastembed, use, monkeypatch):
+    use("small-model")
+    index = _index(answer_at=0)
+    index.df["text"] = "chunk " * 400
+    question, sent = "why " * 300, []
+    monkeypatch.setattr(_Ollama, "post", lambda self, url, json=None, timeout=None: sent.append(json) or self)
+
+    answer.ask(index, question, _Ollama())
+
+    assert len(_Encoder.asked[0]) < len(question)
+    embedded, generated = sent
+    assert question in embedded["input"][0] and question.strip() in generated["prompt"]
 
 
 def test_a_chunk_without_context_is_read_as_it_is(fastembed, use):
