@@ -366,7 +366,7 @@ def load_index(root):
             try:
                 return vectorstore.read(path, EMBED_MODEL, DOCUMENT_PREFIX)
             except vectorstore.StoreRejected as e:
-                raise IndexRejected(str(e))
+                raise IndexRejected(str(e)) from e
     return _load_files(root)
 
 
@@ -437,10 +437,10 @@ def _load_files(root):
 
         try:
             matrix = np.load(matrix_path, allow_pickle=False)
-        except FileNotFoundError:
-            raise IndexRejected("the embedding matrix is missing")
+        except FileNotFoundError as e:
+            raise IndexRejected("the embedding matrix is missing") from e
         except (OSError, ValueError, EOFError) as e:
-            raise IndexRejected(f"the embedding matrix could not be read ({e})")
+            raise IndexRejected(f"the embedding matrix could not be read ({e})") from e
         if (
             not isinstance(matrix, np.ndarray)
             or matrix.ndim != 2
@@ -449,10 +449,10 @@ def _load_files(root):
             raise IndexRejected("the embedding matrix does not match the chunk count")
 
         return Index(df, normalise_matrix(matrix), KeywordIndex(searchable(chunk) for chunk in chunks))
-    except FileNotFoundError:
-        raise IndexRejected("the embedding matrix sidecar is missing")
+    except FileNotFoundError as e:
+        raise IndexRejected("the embedding matrix sidecar is missing") from e
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise IndexRejected(f"the cached corpus could not be read ({e})")
+        raise IndexRejected(f"the cached corpus could not be read ({e})") from e
 
 
 def new_session():

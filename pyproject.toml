@@ -28,7 +28,10 @@ rag_assistant = ["web_static/*"]
 dependencies = { file = ["requirements.txt"] }
 
 [tool.ruff.lint]
-select = ["F"]
+select = ["B", "E4", "E7", "E9", "F", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

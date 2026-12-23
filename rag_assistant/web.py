@@ -325,7 +325,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             size = await _receive(request, partial, lib.max_upload_bytes, Path(name).suffix.lower())
             os.replace(partial, dest)
         except OSError as e:
-            raise HTTPException(500, f"The file could not be saved: {e.strerror or e}")
+            raise HTTPException(500, f"The file could not be saved: {e.strerror or e}") from e
         finally:
             partial.unlink(missing_ok=True)
             lib.release_upload(name)
@@ -355,7 +355,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         try:
             result = answer.ask(index, question, session)
         except answer.AnswerError as e:
-            raise HTTPException(502, str(e))
+            raise HTTPException(502, str(e)) from e
         finally:
             session.close()
         return {

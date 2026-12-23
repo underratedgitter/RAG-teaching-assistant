@@ -81,7 +81,7 @@ def load_chunks(folder=HERE / "lectures", session=None):
 def stand_in_embedding(texts):
     """Word counts hashed into a fixed number of slots: texts sharing words are close."""
     vectors = np.zeros((len(texts), STAND_IN_DIMENSIONS), dtype=np.float32)
-    for row, text in zip(vectors, texts):
+    for row, text in zip(vectors, texts, strict=True):
         for word in re.findall(r"\w+", text.casefold()):
             row[zlib.crc32(word.encode("utf-8")) % STAND_IN_DIMENSIONS] += 1
     return np.sqrt(vectors)

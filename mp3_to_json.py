@@ -7,6 +7,6 @@ from rag_assistant import preflight
 
 preflight.require(whisper=True)    # before the package reads its settings
 
-from rag_assistant.transcribe import main
+from rag_assistant.transcribe import main  # noqa: E402
 
 main()

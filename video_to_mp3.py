@@ -7,6 +7,6 @@ from rag_assistant import preflight
 
 preflight.require(ffmpeg=True)    # before the package reads its settings
 
-from rag_assistant.ingest import main
+from rag_assistant.ingest import main  # noqa: E402
 
 main()

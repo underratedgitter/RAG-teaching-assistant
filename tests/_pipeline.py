@@ -34,7 +34,11 @@ def answer_stage(namespace=None):
     The window's methods call into rag_assistant/answer.py, so the namespace
     they run in holds all of it, built from the environment as it is now.
     """
-    import json, os, platform, re, secrets
+    import json
+    import os
+    import platform
+    import re
+    import secrets
     from dataclasses import dataclass
 
     import numpy as np

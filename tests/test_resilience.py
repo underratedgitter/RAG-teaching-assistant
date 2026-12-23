@@ -385,7 +385,7 @@ def test_a_crash_between_artifact_writes_never_pairs_chunks_with_a_foreign_matri
         return pd.DataFrame.from_records([
             {"number": "1", "title": "L", "start": 0.0, "end": 1.0, "text": text,
              "chunk_id": i, "embedding": np.array(vector, dtype=np.float32)}
-            for i, (vector, text) in enumerate(zip(vectors, texts))
+            for i, (vector, text) in enumerate(zip(vectors, texts, strict=True))
         ])
 
     old_vectors = [[1.0, 0.0], [0.0, 1.0]]

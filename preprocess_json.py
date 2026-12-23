@@ -7,6 +7,6 @@ from rag_assistant import preflight
 
 preflight.require(embeddings=True)    # before the package reads its settings
 
-from rag_assistant.index import main
+from rag_assistant.index import main  # noqa: E402
 
 main()
