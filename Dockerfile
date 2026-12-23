@@ -3,7 +3,7 @@
 #
 #   docker build -t rag-teaching-assistant .
 #   docker build --build-arg WITH_CUDA=1 -t rag-teaching-assistant:gpu .
-FROM python:3.12-slim-bookworm
+FROM python:3.14-slim-bookworm
 
 # 1 adds NVIDIA's cuBLAS and cuDNN, which faster-whisper needs to transcribe on
 # a GPU. The CPU image stays about a gigabyte smaller without them.
