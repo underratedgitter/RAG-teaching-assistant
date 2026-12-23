@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from rag_assistant import answer, rerank
+from rag_assistant import answer
 from rag_assistant.config import (
     ANSWER_MODEL, CHUNK_CONTEXT, DOCUMENT_PREFIX, EMBED_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, RERANK_MODEL,
 )
@@ -35,7 +35,7 @@ from rag_assistant.index import create_embedding, merge_segments
 from rag_assistant.keywords import KeywordIndex, searchable
 
 HERE = Path(__file__).parent
-K = 8                    # the default TOP_K: what the answer model is given
+K = 8                    # the default TOP_K: the most the answer model is given
 KINDS = ("term", "paraphrase")
 UNANSWERABLE = "unanswerable"
 STAND_IN_DIMENSIONS = 2048
@@ -207,14 +207,16 @@ def main(argv=None, session_factory=answer.new_session):
 
     results = {"cosine similarity": found(answer.rank, by_meaning, K),
                "with keyword search": found(answer.candidates, index, K)}
+    steps = []
+    sent = [answer.retrieve(index, q.question, vector, steps.append)
+            for q, vector in zip(questions, queries, strict=True)]
     if RERANK_MODEL:
-        problems = []
-        reranked = [[cand[i] for i in rerank.reorder(q.question, [chunks[c] for c in cand], problems.append)]
-                    for q, cand in zip(questions, found(answer.candidates, index, rerank.RERANK_DEPTH), strict=True)]
-        if problems:
-            print(problems[0])
+        problem = next((step for step in steps if step.startswith("Not reranked")), None)
+        if problem:
+            print(problem)
         else:
-            results[f"reranked by {RERANK_MODEL}"] = reranked
+            results[f"reranked by {RERANK_MODEL}"] = [ranked for _, _, ranked in sent]
+    print(f"Each ranking's first {K} chunks, whether or not the app sends them all to the answer model:")
     for ranking, rankings in results.items():
         print(f" {ranking}")
         _print_scores("all", retrieval_scores(rankings, wanted))
@@ -222,6 +224,13 @@ def main(argv=None, session_factory=answer.new_session):
             rows = [n for n, q in enumerate(questions) if q.kind == kind]
             _print_scores(f"{kind} ({len(rows)})",
                           retrieval_scores([rankings[n] for n in rows], [wanted[n] for n in rows]))
+    hits = [float(bool(evidence(rows, q))) for q, (rows, _, _) in zip(questions, sent, strict=True)]
+    print(f"What the app sends: {answer.TOP_K} chunks, or {answer.FALLBACK_K} when none is similar enough "
+          f"({sum(few for _, few, _ in sent)} of {len(questions)} questions)")
+    _print_scores("all", {"evidence sent": np.mean(hits)})
+    for kind in KINDS:
+        of_kind = [hit for hit, q in zip(hits, questions, strict=True) if q.kind == kind]
+        _print_scores(f"{kind} ({len(of_kind)})", {"evidence sent": np.mean(of_kind)})
     if measured:
         # The test after which the app tells the model that the lectures may not cover the question.
         def unmatched(vectors):

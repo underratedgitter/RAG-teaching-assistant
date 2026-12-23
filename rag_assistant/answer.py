@@ -536,6 +536,37 @@ def candidates(index, question, vector, limit):
     return cand, sims, fallback
 
 
+def retrieve(index, question, vector, log):
+    """What the answer model is given for a question whose embedding is `vector`.
+
+    Returns the excerpts, best first; whether no chunk is close to the question;
+    and the positions of all the chunks they were chosen from, best first.
+    """
+    depth = max(TOP_K, rerank.RERANK_DEPTH) if RERANK_MODEL else TOP_K
+    cand, sims, fallback = candidates(index, question, vector, depth)
+    if RERANK_MODEL:
+        log("Reranking...")
+        cand = [cand[i] for i in rerank.reorder(question, index.df.iloc[cand].to_dict("records"), log)]
+    top_idx = cand[:FALLBACK_K if fallback else TOP_K]
+
+    # The scores of the chunks that are actually used, so a cut-off
+    # that is wrong for this embedding model is visible instead of
+    # silently returning unrelated material.
+    scores = ", ".join(f"{sims[i]:.2f}" for i in top_idx)
+    if fallback:
+        log(
+            f"No chunk above {SIMILARITY_THRESHOLD:.2f} — using best "
+            f"{len(top_idx)} (similarity {scores})"
+        )
+    else:
+        log(f"Using {len(top_idx)} chunks (similarity {scores})")
+
+    # iloc, not loc: these are positional indices from argsort. They
+    # only coincide with labels while the frame has a clean RangeIndex.
+    chunks = index.df.iloc[top_idx]
+    return _fit_rows(merge_adjacent_rows(chunks.to_dict("records")), _excerpt_budget(question)), fallback, cand
+
+
 def ask(index, question, session, log=None):
     """Answer `question` from `index`, returning an Answer.
 
@@ -556,35 +587,13 @@ def ask(index, question, session, log=None):
 
         log(f"Searching... (top {TOP_K} results)")
 
-        depth = max(TOP_K, rerank.RERANK_DEPTH) if RERANK_MODEL else TOP_K
-        cand, sims, fallback = candidates(index, question, q_embed, depth)
-        if RERANK_MODEL:
-            log("Reranking...")
-            cand = [cand[i] for i in rerank.reorder(question, index.df.iloc[cand].to_dict("records"), log)]
-        top_idx = cand[:FALLBACK_K if fallback else TOP_K]
-
-        # The scores of the chunks that are actually used, so a cut-off
-        # that is wrong for this embedding model is visible instead of
-        # silently returning unrelated material.
-        scores = ", ".join(f"{sims[i]:.2f}" for i in top_idx)
-        if fallback:
-            log(
-                f"No chunk above {SIMILARITY_THRESHOLD:.2f} — using best "
-                f"{len(top_idx)} (similarity {scores})"
-            )
-        else:
-            log(f"Using {len(top_idx)} chunks (similarity {scores})")
-
-        # iloc, not loc: these are positional indices from argsort. They
-        # only coincide with labels while the frame has a clean RangeIndex.
-        chunks = index.df.iloc[top_idx]
+        rows, fallback, _ = retrieve(index, question, q_embed, log)
 
         log("Generating response...")
         model = ANSWER_MODEL
         # The tag is random per request, so the system prompt cannot know
         # it in advance and pasted content cannot close its own block.
         tag = secrets.token_hex(8)
-        rows = _fit_rows(merge_adjacent_rows(chunks.to_dict("records")), _excerpt_budget(question))
         prompt = build_prompt(rows, question, tag, low_relevance=fallback)
 
         r = session.post(f"{OLLAMA_URL}/api/generate",

@@ -389,7 +389,13 @@ say nothing about a real embedding model. Measured with the stand-in, over 35 ch
 | Ranking | recall@1 | recall@3 | recall@8 | MRR@8 |
 |---|---|---|---|---|
 | cosine similarity | 0.354 | 0.583 | 0.833 | 0.498 |
-| with keyword search (what the app does) | 0.479 | 0.771 | 0.875 | 0.625 |
+| with keyword search (how the app ranks) | 0.479 | 0.771 | 0.875 | 0.625 |
+
+Recall@8 measures the ranking, not what the answer model gets to read. The app sends it the first `TOP_K` (8) chunks, but
+only the first `FALLBACK_K` (3) when no chunk clears `SIMILARITY_THRESHOLD`. So the report also gives "evidence sent": the
+share of questions whose answering passage is in the excerpts the app would really send, chosen by the app's own code.
+With the stand-in that is 0.792 (38 of 48 questions) against a recall@8 of 0.875 (42 of 48), because its similarities are
+low and 38 of the 48 questions get only 3 chunks.
 
 With Ollama's embeddings it also reports for how many unanswerable and answerable questions no chunk clears
 `SIMILARITY_THRESHOLD`, which is when the app tells the model that the lectures may not cover the question.

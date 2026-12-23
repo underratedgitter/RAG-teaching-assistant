@@ -179,6 +179,33 @@ def test_questions_no_chunk_is_similar_to_are_counted(monkeypatch, capsys):
     assert "12 of 12 unanswerable questions, 0 of 48 answerable" in capsys.readouterr().out
 
 
+def _evidence_places(monkeypatch, similarity):
+    """Every question's evidence comes fifth: the lectures are five chunks, `similarity` close to any question."""
+    chunks = [{"number": "1", "title": "T", "start": 100 * i, "end": 100 * i + 30, "text": f"filler{i}"}
+              for i in range(5)]
+    questions = [run.Question("What evicts?", kind, "1", 400, 430) for kind in run.KINDS]
+    monkeypatch.setattr(run, "load_chunks", lambda: chunks)
+    monkeypatch.setattr(run, "load_questions", lambda: questions)
+
+    def embed(texts):
+        near = [similarity - 0.01 * int(text[-1]) if "filler" in text else 1.0 for text in texts]
+        return [[x, (1 - x * x) ** 0.5] for x in near]
+    monkeypatch.setattr(run, "create_embedding", embed)
+
+
+@pytest.mark.parametrize("similarity, share, few", [(0.9, "1.000", 0), (0.2, "0.000", 2)])
+def test_the_evidence_the_app_sends_is_reported_apart_from_recall(monkeypatch, capsys, similarity, share, few):
+    """When no chunk is close the app sends FALLBACK_K chunks, so evidence in fifth place is found but not sent."""
+    _evidence_places(monkeypatch, similarity)
+
+    assert run.main([]) == 0
+
+    out = capsys.readouterr().out
+    assert "recall@8 1.000" in out and "recall@8 0.000" not in out
+    assert f"evidence sent {share}" in out
+    assert f"{few} of 2 questions" in out
+
+
 def test_a_failed_abstention_check_is_reported(monkeypatch, capsys):
     monkeypatch.setattr(run, "create_embedding", run.stand_in_embedding)
     monkeypatch.setattr(run, "abstains", _no_ollama)
