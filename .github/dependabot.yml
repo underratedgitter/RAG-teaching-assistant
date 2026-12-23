@@ -7,6 +7,14 @@ updates:
     groups:
       python:
         patterns: ['*']
+    ignore:
+      # faster-whisper 1.2.1 passes metadata_errors to av.open, which PyAV 19
+      # removed. Drop this once a released faster-whisper supports PyAV 19.
+      - dependency-name: av
+        versions: ['>=19']
+      # numpy 2.5 needs Python 3.12; drop this with Python 3.11 support.
+      - dependency-name: numpy
+        versions: ['>=2.5']
 
   - package-ecosystem: docker
     directory: /
