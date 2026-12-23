@@ -182,8 +182,8 @@ Indexes made without it keep working.
 
 ### Reranking
 
-Off by default. A cross-encoder reads the question together with each of the best 24 chunks and puts the ones that
-answer it first, before the top `TOP_K` go to the answer model. To turn it on:
+Off by default. A cross-encoder reads the question together with each of the best 24 chunks (and its context, if it has
+one) and puts the ones that answer it first, before the top `TOP_K` go to the answer model. To turn it on:
 
 ```bash
 pip install -r requirements-rerank.txt

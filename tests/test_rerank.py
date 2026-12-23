@@ -27,6 +27,7 @@ class _Ollama:
 class _Encoder:
     """Prefers texts with the word "answer", then the order it was given."""
     made = []
+    seen = []
 
     def __init__(self, name):
         if name == "missing-model":
@@ -34,7 +35,7 @@ class _Encoder:
         self.made.append(name)
 
     def rerank(self, question, texts):
-        self.read = len(texts)
+        self.seen.append(texts)
         if question == "breaks":
             raise RuntimeError("bad input")
         return (float("answer" in text) for text in texts)
@@ -48,6 +49,7 @@ def fastembed(monkeypatch):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
     monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(_Encoder, "made", [])
+    monkeypatch.setattr(_Encoder, "seen", [])
 
 
 @pytest.fixture
@@ -92,6 +94,30 @@ def test_only_the_best_chunks_are_read(fastembed, use):
     texts, _ = _used(_index(answer_at=rerank.RERANK_DEPTH))
 
     assert "the answer" not in texts
+
+
+def test_the_model_reads_the_context_with_the_text(fastembed, use):
+    use("small-model")
+    index = _index(answer_at=0)
+    index.df["context"] = [f"about {i}" for i in range(len(index.df))]
+    index.df.loc[20, "context"] = "names the answer"
+
+    texts, _ = _used(index)
+
+    assert texts[:2] == ["the answer", index.df["text"][20]]     # the context is read, never quoted
+    [read] = _Encoder.seen
+    assert "names the answer\n" + index.df["text"][20] in read
+
+
+def test_the_evaluation_gives_the_reranker_the_same_text(fastembed, use, monkeypatch):
+    use("small-model")
+    chunks = [{**chunk, "context": "section on paging"} for chunk in run.load_chunks()]
+    monkeypatch.setattr(run, "load_chunks", lambda: chunks)
+
+    assert run.main(["--stand-in"]) == 0
+
+    assert _Encoder.seen
+    assert all(text.startswith("section on paging\n") for texts in _Encoder.seen for text in texts)
 
 
 def test_the_model_is_loaded_once(fastembed, use):

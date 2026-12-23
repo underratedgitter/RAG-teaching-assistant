@@ -190,7 +190,7 @@ def main(argv=None, session_factory=answer.new_session):
     results = {"cosine similarity": found(by_meaning, K), "with keyword search": found(index, K)}
     if RERANK_MODEL:
         problems = []
-        reranked = [[cand[i] for i in rerank.reorder(q.question, [chunks[c]["text"] for c in cand], problems.append)]
+        reranked = [[cand[i] for i in rerank.reorder(q.question, [searchable(chunks[c]) for c in cand], problems.append)]
                     for q, cand in zip(questions, found(index, rerank.RERANK_DEPTH), strict=True)]
         if problems:
             print(problems[0])
