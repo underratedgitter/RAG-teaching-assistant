@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
+from tokenizers import Regex, Tokenizer, models, normalizers, pre_tokenizers, processors
 
 from evals import run
 from rag_assistant import answer, preflight, rerank
@@ -232,6 +232,39 @@ def test_a_question_is_cut_between_characters(either_way):
 
     [asked] = _Encoder.asked
     assert asked and question.startswith(asked) and len(asked) == (64 if either_way == "tokenizer" else 85)
+
+
+@pytest.mark.parametrize("unit, parts", [
+    ("\u0915\u093f\u0924\u0928\u093e ", ["\u0915\u093f", "\u0915\u093f\u0924", "\u0915\u093f\u0924\u0928\u093e"]),     # ki-ta-naa
+    ("\u0915\u093f ", ["\u0915\u093f"]),
+    ("\u0915\u094d\u0937 ", ["\u0915\u094d\u0937"]),             # two consonants written as one
+    ("e\u0301 ", ["e\u0301"]),
+    ("\U0001f469\U0001f3fd\u200d\U0001f52c ", ["\U0001f469\U0001f3fd\u200d\U0001f52c"]),    # woman, skin tone, joiner, microscope
+], ids=["word", "vowel sign", "conjunct", "accent", "emoji"])
+def test_a_cut_keeps_a_letter_and_its_marks_together(either_way, monkeypatch, unit, parts):
+    if either_way == "tokenizer":
+        tokenizer = _tokenizer()
+        tokenizer.normalizer = normalizers.Sequence([])
+        tokenizer.pre_tokenizer = pre_tokenizers.Split(Regex(r"[\s\S]"), "isolated")    # it may cut anywhere
+        monkeypatch.setattr(_Encoder, "model", SimpleNamespace(tokenizer=tokenizer))
+
+    def whole(cut, pad):
+        rest = cut[pad:]
+        return len(cut) > 40 and rest[len(rest) // len(unit) * len(unit):] in ["", *parts]
+
+    for pad in range(len(unit.encode())):       # so that the cut comes at every place in the unit
+        text = "." * pad + unit * 200
+        _read(text, text="chunk " * 600)
+        assert text.startswith(_Encoder.asked[-1]) and whole(_Encoder.asked[-1], pad)
+
+        context = _read("q", context=text, text="chunk").removesuffix("\nchunk")
+        assert len(context) < len(text) and text.startswith(context) and whole(context, pad)
+
+
+def test_a_text_of_nothing_but_marks_is_still_cut(either_way):
+    _read("\u0301" * 2000, text="chunk")
+
+    assert 0 < len(_Encoder.asked[-1]) <= 2000
 
 
 def test_only_the_reranker_gets_the_cut_question(fastembed, use, monkeypatch):

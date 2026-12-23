@@ -8,6 +8,7 @@ package or the model is not there, answers use the search order.
 """
 import sys
 import threading
+import unicodedata
 
 from .config import RERANK_MODEL
 from .keywords import context_of, searchable
@@ -49,9 +50,24 @@ def _load():
         return _loaded[RERANK_MODEL]
 
 
+def _joined(before, after):
+    """Whether two neighbouring characters are drawn as one, such as a Hindi letter and its vowel sign."""
+    return (unicodedata.category(after) in ("Mn", "Mc", "Me", "Cf")     # marks, and the joiners inside emoji
+            or "\U0001f3fb" <= after <= "\U0001f3ff"                    # skin tones
+            or before == "\u200d" or unicodedata.combining(before) == 9)     # after a joiner or a virama
+
+
+def _cut(text, end):
+    """`text` up to `end`, or up to the letter before if that would part a letter from its marks."""
+    whole = end
+    while 0 < whole < len(text) and _joined(text[whole - 1], text[whole]):
+        whole -= 1
+    return text[:whole] or text[:end]       # nothing but marks: cut it anyway
+
+
 def _start(text, room):
-    """The start of `text` that fits in `room` UTF-8 bytes, ending on a whole character."""
-    return text.encode()[:max(room, 0)].decode(errors="ignore")
+    """The start of `text` that fits in `room` UTF-8 bytes."""
+    return _cut(text, len(text.encode()[:max(room, 0)].decode(errors="ignore")))
 
 
 def _own_text(chunk):
@@ -85,9 +101,11 @@ def _question(question, chunks, tokenizer):
         return question
     ends = [end for _, end in tokens(question).offsets if end][:room]
     # Cut text can split into more tokens than it had, so what is left is counted again.
-    while ends and size(question[:ends[-1]]) > room:
-        ends.pop()
-    return question[:ends[-1]] if ends else ""
+    while ends:
+        cut = _cut(question, ends.pop())
+        if size(cut) <= room:
+            return cut
+    return ""
 
 
 def _passage(question, chunk, tokenizer):
@@ -111,7 +129,7 @@ def _passage(question, chunk, tokenizer):
     ends = [end for _, end in tokenizer.encode(context, add_special_tokens=False).offsets if end]
     ends = ends[:max(limit - size(text), 0)]
     while ends:
-        passage = searchable({**chunk, "context": context[:ends.pop()]})
+        passage = searchable({**chunk, "context": _cut(context, ends.pop())})
         if size(passage) < limit:       # at the limit, it may have been cut to it
             return passage
     return text

@@ -184,8 +184,11 @@ Indexes made without it keep working.
 
 Off by default. A cross-encoder reads the question together with each of the best 24 chunks (and its context, if it has
 one, cut to the room the question and the chunk leave) and puts the ones that answer it first, before the top `TOP_K` go
-to the answer model. A question too long to fit beside the chunk is cut as well, down to its first 64 tokens, but only
-in the reranker's copy. To turn it on:
+to the answer model. A question too long to fit beside the longest of these chunks is cut too, to the same words for all
+of them so that their scores compare, but never below its first 64 tokens. Only the reranker's copy is cut. If the
+model's tokenizer cannot be read, sizes are counted in bytes and the least is 256 bytes; a very long question can then
+still cost a chunk some of its end, if it is mostly punctuation or other text with a token for every byte or two. To turn
+it on:
 
 ```bash
 pip install -r requirements-rerank.txt
