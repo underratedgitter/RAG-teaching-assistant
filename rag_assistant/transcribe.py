@@ -181,6 +181,16 @@ _language = os.environ.get("WHISPER_LANGUAGE", "en")
 if _language == "auto":
     _language = None
 
+# Whether each 30-second window is decoded with the text of the one before it.
+# Off, because a mistake or a repeated phrase then carries into every window
+# after it. Set WHISPER_CONDITION_ON_PREVIOUS_TEXT=1 to turn it on.
+_condition_on_previous = os.environ.get("WHISPER_CONDITION_ON_PREVIOUS_TEXT", "0") == "1"
+
+# Names and terms to expect, for example "Lecture on TLBs, ASIDs and Belady's
+# anomaly." It stands in for the text before the recording, so with the setting
+# above off it only reaches the first window.
+_initial_prompt = os.environ.get("WHISPER_INITIAL_PROMPT", "").strip() or None
+
 
 def split_audio_name(audio):
     """Extract (number, title) from an audio filename."""
@@ -236,7 +246,8 @@ def transcribe(path, use_vad):
         beam_size=_beam_size,
         vad_filter=use_vad,
         vad_parameters={"min_silence_duration_ms": 500} if use_vad else None,
-        condition_on_previous_text=True,
+        condition_on_previous_text=_condition_on_previous,
+        initial_prompt=_initial_prompt,
     )
     collected = []
     total = getattr(info, "duration", 0) or 0

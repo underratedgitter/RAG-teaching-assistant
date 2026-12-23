@@ -149,6 +149,8 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `WHISPER_BEAM_SIZE` | `1` | whole number, 1-20 | raise to 5 for hard-to-hear audio |
 | `WHISPER_VAD` | `1` | `0`, `1` | `0` transcribes silence too |
 | `WHISPER_LANGUAGE` | `en` | `auto` or a lowercase language code (`en`, `de`, `fr`, ...) | spoken language; `auto` lets Whisper detect it per recording, which can misjudge a recording that opens with silence or music |
+| `WHISPER_CONDITION_ON_PREVIOUS_TEXT` | `0` | `0`, `1` | `1` gives Whisper the text of the previous 30-second window: more consistent wording, but a mistake or a repeated phrase can carry through the rest of the recording |
+| `WHISPER_INITIAL_PROMPT` | unset | any text | names and terms Whisper should expect; it only reaches the first 30-second window unless `WHISPER_CONDITION_ON_PREVIOUS_TEXT=1` |
 | `VECTOR_STORE` | `files` (`sqlite` in Docker) | `files`, `sqlite` | where search reads the index from; see The vector store below |
 | `WHISPER_CPU_THREADS` | all cores | whole number, 0-512 (`0` = all cores) | encoder threads on a CPU run |
 | `OLLAMA_URL` | `http://localhost:11434` | an `http://` or `https://` address | where Ollama listens |

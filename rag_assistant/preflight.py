@@ -169,6 +169,8 @@ SETTINGS = (
     ("WHISPER_BEAM_SIZE", _integer(1, 20), False),
     ("WHISPER_VAD", _choice("0", "1"), False),
     ("WHISPER_LANGUAGE", _whisper_language, False),
+    ("WHISPER_CONDITION_ON_PREVIOUS_TEXT", _choice("0", "1"), True),
+    ("WHISPER_INITIAL_PROMPT", _text, True),
     ("WHISPER_CPU_THREADS", _integer(0, 512), False),
     ("CLEAR_ON_START", _choice("0", "1"), True),
     ("RAG_NO_GUI", _choice("0", "1"), True),
