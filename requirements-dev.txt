@@ -2,4 +2,4 @@
 -r requirements-web.txt
 httpx==0.29.0
 pytest==9.2.0
-ruff==0.17.4
+ruff==0.17.8
