@@ -9,7 +9,7 @@ from evals import run
 LECTURES = sorted((run.HERE / "lectures").glob("*.json"))
 
 
-def _no_ollama(texts):
+def _no_ollama(*args):
     raise requests.ConnectionError("refused")
 
 
@@ -25,7 +25,7 @@ class _Reply:
 
 
 class _FakeOllama:
-    """Answers every question, finds two claims in each answer and supports the first."""
+    """Declines one question and answers the rest; finds two claims in an answer and supports the first."""
 
     def __init__(self, claims=("supported claim", "invented claim")):
         self.claims = list(claims)
@@ -41,8 +41,11 @@ class _FakeOllama:
         if url.endswith("/api/embed"):
             return _Reply({"embeddings": run.stand_in_embedding(json["input"]).tolist()})
         if "format" not in json:
-            return _Reply({"response": "An answer.", "done_reason": "stop"})
+            text = "The lectures do not cover it." if "French Revolution" in json["prompt"] else "An answer."
+            return _Reply({"response": text, "done_reason": "stop"})
         self.judged_by.add(json["model"])
+        if "abstained" in json["format"]["properties"]:
+            return _Reply({"response": _dumps({"abstained": "do not cover it." in json["prompt"]})})
         if "claims" in json["format"]["properties"]:
             return _Reply({"response": _dumps({"claims": self.claims})})
         return _Reply({"response": _dumps({"supported": "Claim: supported claim" in json["prompt"]})})
@@ -67,14 +70,19 @@ def test_every_question_points_at_the_sentence_that_answers_it():
 
     assert 40 <= len(raw) <= 60
     assert len({item["question"] for item in raw}) == len(raw)
-    for item in raw:
+    answerable = [item for item in raw if item["kind"] != run.UNANSWERABLE]
+    assert len(answerable) >= 40
+    for item in answerable:
         assert said[item["lecture"], item["start"], item["end"]] == item["evidence"]
 
 
-def test_every_question_can_be_answered_from_some_chunk():
+def test_every_question_but_the_unanswerable_can_be_answered_from_some_chunk():
     chunks = run.load_chunks()
+    questions = run.load_questions()
 
-    assert [q.question for q in run.load_questions() if not run.evidence(chunks, q)] == []
+    assert [q.question for q in questions
+            if bool(run.evidence(chunks, q)) == (q.kind == run.UNANSWERABLE)] == []
+    assert sum(q.kind == run.UNANSWERABLE for q in questions) >= 10
 
 
 @pytest.mark.parametrize("item", [
@@ -83,6 +91,7 @@ def test_every_question_can_be_answered_from_some_chunk():
     {"question": "q", "kind": "other", "lecture": "1", "start": 1, "end": 2},
     {"question": "q", "kind": "term", "lecture": "1", "start": 2, "end": 2},
     {"question": "q", "kind": "term", "lecture": "1", "start": "soon", "end": 2},
+    {"question": " ", "kind": "unanswerable"},
     "not an object",
 ])
 def test_an_unusable_question_is_named(tmp_path, item):
@@ -113,6 +122,11 @@ def test_an_answer_without_claims_has_no_faithfulness():
     assert run.faithfulness("The lectures do not cover it.", [], _FakeOllama(claims=()), "judge") is None
 
 
+@pytest.mark.parametrize("reply, expected", [("The lectures do not cover it.", True), ("In 1789.", False)])
+def test_abstention_is_the_judges_verdict_on_the_reply(reply, expected):
+    assert run.abstains("When?", reply, _FakeOllama(), "judge") is expected
+
+
 # -- the command --------------------------------------------------------------
 
 def test_without_ollama_the_stand_in_is_used_and_named(monkeypatch, capsys):
@@ -136,7 +150,9 @@ def test_answers_are_not_scored_without_ollama(monkeypatch, capsys):
     monkeypatch.setattr(run, "create_embedding", _no_ollama)
 
     assert run.main(["--answers"]) == 1
-    assert "Faithfulness: not measured" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Faithfulness: not measured" in out and "Abstention: not measured" in out
+    assert "SIMILARITY_THRESHOLD" not in out     # it says nothing about the stand-in's vectors
 
 
 def test_answers_are_written_and_judged_with_ollama(monkeypatch, capsys):
@@ -148,4 +164,24 @@ def test_answers_are_written_and_judged_with_ollama(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "stand-in" not in out
     assert "Faithfulness: 0.500 over 48 answers (0 made no claim), judged by judge-model" in out
+    assert "Abstention: 0.083 over 12 unanswerable questions, judged by judge-model" in out
     assert ollama.judged_by == {"judge-model"}
+
+
+def test_questions_no_chunk_is_similar_to_are_counted(monkeypatch, capsys):
+    """Chunks and answerable questions on one axis, unanswerable ones on another."""
+    unanswerable = {q.question for q in run.load_questions() if q.kind == run.UNANSWERABLE}
+    monkeypatch.setattr(run, "create_embedding", lambda texts: [
+        [0.0, 1.0] if text.removeprefix(run.QUERY_PREFIX) in unanswerable else [1.0, 0.0] for text in texts])
+
+    assert run.main([]) == 0
+
+    assert "12 of 12 unanswerable questions, 0 of 48 answerable" in capsys.readouterr().out
+
+
+def test_a_failed_abstention_check_is_reported(monkeypatch, capsys):
+    monkeypatch.setattr(run, "create_embedding", run.stand_in_embedding)
+    monkeypatch.setattr(run, "abstains", _no_ollama)
+
+    assert run.main(["--answers"], session_factory=_FakeOllama) == 1
+    assert "Abstention: not measured, unanswerable question 1 failed" in capsys.readouterr().out

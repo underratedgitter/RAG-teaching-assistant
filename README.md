@@ -377,7 +377,8 @@ on 127.0.0.1.
 passage that answers each one is found: recall@1, @3 and @8 (the share of questions with an answering chunk in the first
 1, 3 or 8) and MRR@8 (the mean of 1/rank, 0 when it is not in the first 8). The lectures in `evals/lectures/` are
 **synthetic**: written for this purpose, not transcribed from real recordings, with timestamps computed from word
-counts. 27 questions name a term as the lecture does; 21 ask in other words.
+counts. 27 questions name a term as the lecture does; 21 ask in other words. Another 12 are unanswerable: most are close
+to a lecture's subject but not covered by it, two have nothing to do with any. They do not count towards these numbers.
 
 With Ollama running, embeddings come from `EMBED_MODEL`. Without it (or with `python -m evals --stand-in`) a stand-in
 that only matches shared words takes its place, so ranking changes can be compared on any machine. The stand-in's numbers
@@ -388,8 +389,12 @@ say nothing about a real embedding model. Measured with the stand-in, over 35 ch
 | cosine similarity | 0.354 | 0.583 | 0.833 | 0.498 |
 | with keyword search (what the app does) | 0.479 | 0.771 | 0.875 | 0.625 |
 
+With Ollama's embeddings it also reports for how many unanswerable and answerable questions no chunk clears
+`SIMILARITY_THRESHOLD`, which is when the app tells the model that the lectures may not cover the question.
+
 `python -m evals --answers` also writes an answer to each question with `ANSWER_MODEL` and reports faithfulness: the
 share of an answer's claims that the retrieved passages support, as
 [Ragas](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/) defines it. A model does the
 judging (`--judge MODEL`, by default `ANSWER_MODEL`), and a small one judges poorly, so name a stronger one if you have
-it. No number is given here because none has been measured with a real model yet.
+it. The same judge measures abstention: the share of the unanswerable questions where the answer says that the lectures
+do not cover them. No numbers are given here because none have been measured with a real model yet.

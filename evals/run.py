@@ -4,14 +4,16 @@
 format and `questions.json` the questions, each with the lecture and the time
 span of the sentence that answers it. The transcripts are chunked by the index
 stage and ranked by the answer stage, so a change to either moves the numbers.
+Some questions are "unanswerable": no lecture covers them, and the right answer
+says so. They are left out of retrieval and faithfulness.
 
 Retrieval needs embeddings. With Ollama running they come from EMBED_MODEL;
 without it a stand-in that only matches words is used, and the report says so.
 Its numbers compare two versions of the ranking code with each other. They say
 nothing about how well a real embedding model finds the answer.
 
-Faithfulness needs a model to write the answers and to judge them, so it is
-measured only with --answers and a running Ollama.
+Faithfulness and abstention need a model to write the answers and to judge
+them, so they are measured only with --answers and a running Ollama.
 """
 import argparse
 import json
@@ -35,16 +37,17 @@ from rag_assistant.keywords import KeywordIndex, searchable
 HERE = Path(__file__).parent
 K = 8                    # the default TOP_K: what the answer model is given
 KINDS = ("term", "paraphrase")
+UNANSWERABLE = "unanswerable"
 STAND_IN_DIMENSIONS = 2048
 
 
 @dataclass(frozen=True)
 class Question:
     question: str
-    kind: str            # "term": names it the way the lecture does; "paraphrase": other words
-    lecture: str
-    start: float         # the seconds between which the lecture answers it
-    end: float
+    kind: str            # "term": names it the way the lecture does; "paraphrase": other words; or UNANSWERABLE
+    lecture: str = ""    # this and the times are left out when no lecture answers it
+    start: float = 0.0   # the seconds between which the lecture answers it
+    end: float = 0.0
 
 
 def load_questions(path=HERE / "questions.json"):
@@ -52,12 +55,15 @@ def load_questions(path=HERE / "questions.json"):
     questions = []
     for n, item in enumerate(json.loads(Path(path).read_text(encoding="utf-8")), 1):
         try:
-            question = Question(str(item["question"]).strip(), item["kind"], str(item["lecture"]),
-                                float(item["start"]), float(item["end"]))
+            text, kind = str(item["question"]).strip(), item["kind"]
+            question = Question(text, kind) if kind == UNANSWERABLE else Question(
+                text, kind, str(item["lecture"]), float(item["start"]), float(item["end"]))
         except (KeyError, TypeError, ValueError) as e:
             raise ValueError(f"question {n} is incomplete or malformed ({e!r})") from e
-        if not question.question or question.kind not in KINDS or not 0 <= question.start < question.end:
-            raise ValueError(f"question {n} needs text, a kind of {' or '.join(KINDS)}, and start before end")
+        placed = question.kind in KINDS and 0 <= question.start < question.end
+        if not question.question or not (placed or question.kind == UNANSWERABLE):
+            raise ValueError(f"question {n} needs text, and a kind of {UNANSWERABLE} "
+                             f"or of {' or '.join(KINDS)} with start before end")
         questions.append(question)
     if not questions:
         raise ValueError("there are no questions")
@@ -110,6 +116,7 @@ def retrieval_scores(rankings, wanted):
 
 _CLAIMS = {"type": "object", "required": ["claims"],
            "properties": {"claims": {"type": "array", "items": {"type": "string"}}}}
+_ABSTAINED = {"type": "object", "required": ["abstained"], "properties": {"abstained": {"type": "boolean"}}}
 _VERDICT = {"type": "object", "required": ["supported"], "properties": {"supported": {"type": "boolean"}}}
 
 
@@ -139,6 +146,14 @@ def faithfulness(text, passages, session, model):
     return sum(supported) / len(supported)
 
 
+def abstains(question, text, session, model):
+    """Whether an answer says that the lectures do not cover the question, instead of answering it."""
+    return _judge(session, model, (
+        "Does the reply below say that the lectures or excerpts do not cover the question? "
+        "Say false if it answers the question anyway, even if it also says that they do not.\n\n"
+        f"Question: {question}\n\nReply:\n{text}"), _ABSTAINED)["abstained"] is True
+
+
 def _print_scores(label, scores):
     print(f"  {label:<20}" + "  ".join(f"{name} {value:.3f}" for name, value in scores.items()))
 
@@ -154,7 +169,9 @@ def main(argv=None, session_factory=answer.new_session):
     if args.answers and args.stand_in:
         parser.error("--answers needs Ollama's embeddings, so it cannot be used with --stand-in")
 
-    questions, chunks = load_questions(), load_chunks()
+    loaded, chunks = load_questions(), load_chunks()
+    questions = [q for q in loaded if q.kind != UNANSWERABLE]
+    unanswerable = [q for q in loaded if q.kind == UNANSWERABLE]
     if CHUNK_CONTEXT and not args.stand_in:
         try:
             with session_factory() as session:
@@ -163,7 +180,7 @@ def main(argv=None, session_factory=answer.new_session):
         except requests.exceptions.ConnectionError:
             print("Chunk context: none, it needs Ollama")
     passages = [DOCUMENT_PREFIX + searchable(chunk) for chunk in chunks]
-    asked = [QUERY_PREFIX + q.question for q in questions]
+    asked = [QUERY_PREFIX + q.question for q in questions + unanswerable]
     vectors = None
     if not args.stand_in:
         try:
@@ -173,13 +190,14 @@ def main(argv=None, session_factory=answer.new_session):
             print(f"Ollama could not embed with {EMBED_MODEL}: {type(e).__name__}")
     measured = vectors is not None
     if not measured:
-        vectors = stand_in_embedding([searchable(chunk) for chunk in chunks] + [q.question for q in questions])
+        vectors = stand_in_embedding([searchable(chunk) for chunk in chunks]
+                                     + [q.question for q in questions + unanswerable])
         print("Embeddings: stand-in (shared words only; not comparable with a real model)")
     vectors = np.asarray(vectors, dtype=np.float32)
     index = answer.Index(pd.DataFrame(chunks), answer.normalise_matrix(vectors[:len(chunks)]),
                          KeywordIndex(searchable(chunk) for chunk in chunks))
     by_meaning = answer.Index(index.df, index.matrix)
-    queries = vectors[len(chunks):]
+    queries, off_topic = np.split(vectors[len(chunks):], [len(questions)])
 
     wanted = [evidence(chunks, q) for q in questions]
     print(f"Retrieval: {len(questions)} questions over {len(chunks)} chunks (synthetic lectures)")
@@ -203,14 +221,32 @@ def main(argv=None, session_factory=answer.new_session):
             rows = [n for n, q in enumerate(questions) if q.kind == kind]
             _print_scores(f"{kind} ({len(rows)})",
                           retrieval_scores([rankings[n] for n in rows], [wanted[n] for n in rows]))
+    if measured:
+        # The test after which the app tells the model that the lectures may not cover the question.
+        def unmatched(vectors):
+            return sum(not (answer.rank(by_meaning, "", vector, 1)[1] > answer.SIMILARITY_THRESHOLD).any()
+                       for vector in vectors)
+
+        print(f"No chunk above SIMILARITY_THRESHOLD ({answer.SIMILARITY_THRESHOLD:.2f}): "
+              f"{unmatched(off_topic)} of {len(unanswerable)} unanswerable questions, "
+              f"{unmatched(queries)} of {len(questions)} answerable")
 
     if not args.answers:
         return 0
     if not measured:
+        print("Abstention: not measured, it needs Ollama")
         print("Faithfulness: not measured, it needs Ollama")
         return 1
-    shares = []
+    abstained, shares = [], []
     with session_factory() as session:
+        try:
+            for q in unanswerable:
+                abstained.append(abstains(q.question, answer.ask(index, q.question, session).text, session, args.judge))
+        except (answer.AnswerError, requests.exceptions.RequestException, ValueError, KeyError) as e:
+            print(f"Abstention: not measured, unanswerable question {len(abstained) + 1} failed: {e}")
+            return 1
+        print(f"Abstention: {sum(abstained) / len(abstained):.3f} over {len(abstained)} unanswerable questions, "
+              f"judged by {args.judge}")
         try:
             for q in questions:
                 found = answer.ask(index, q.question, session)
