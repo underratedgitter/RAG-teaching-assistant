@@ -553,8 +553,7 @@ def ask(index, question, session, log=None):
             cand = [i for i in cand if sims[i] > SIMILARITY_THRESHOLD or i in by_word]
         if RERANK_MODEL:
             log("Reranking...")
-            texts = [searchable(chunk) for chunk in index.df.iloc[cand].to_dict("records")]
-            cand = [cand[i] for i in rerank.reorder(question, texts, log)]
+            cand = [cand[i] for i in rerank.reorder(question, index.df.iloc[cand].to_dict("records"), log)]
         top_idx = cand[:FALLBACK_K if fallback else TOP_K]
 
         # The scores of the chunks that are actually used, so a cut-off

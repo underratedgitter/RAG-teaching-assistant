@@ -1,10 +1,11 @@
 """The optional reranker, with a stand-in for the fastembed package."""
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from evals import run
 from rag_assistant import answer, preflight, rerank
@@ -24,10 +25,21 @@ class _Ollama:
         return {"embeddings": [[1.0, 0.0]], "response": "An answer.", "done_reason": "stop"}
 
 
+def _tokenizer(limit=512):
+    """A real tokenizer, set up as fastembed sets one up: a pair over the limit loses the end of its longer half."""
+    vocabulary = {"[UNK]": 0, "[CLS]": 1, "[SEP]": 2, "question": 3, "chunk": 4, ".": 5}
+    tokenizer = Tokenizer(models.WordLevel(vocabulary, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    tokenizer.post_processor = processors.BertProcessing(("[SEP]", 2), ("[CLS]", 1))
+    tokenizer.enable_truncation(limit)
+    return tokenizer
+
+
 class _Encoder:
     """Prefers texts with the word "answer", then the order it was given."""
     made = []
     seen = []
+    model = SimpleNamespace(tokenizer=_tokenizer())     # where fastembed keeps it
 
     def __init__(self, name):
         if name == "missing-model":
@@ -118,6 +130,54 @@ def test_the_evaluation_gives_the_reranker_the_same_text(fastembed, use, monkeyp
 
     assert _Encoder.seen
     assert all(text.startswith("section on paging\n") for texts in _Encoder.seen for text in texts)
+
+
+def _read(question, **chunk):
+    """The text the model is given for one chunk."""
+    assert rerank.reorder(question, [chunk], pytest.fail) == [0]
+    return _Encoder.seen[-1][0]
+
+
+@pytest.mark.parametrize("question_words, context_kept", [
+    (5, 300),        # everything fits
+    (260, 98),       # 512, less the question, the chunk, 3 special tokens and 1 to tell "full" from "cut"
+    (358, 0),        # one token of room, which is that spare one
+    (400, 0),        # the question and the chunk alone are over the limit
+])
+def test_context_only_gets_the_room_the_question_and_the_chunk_leave(fastembed, use, question_words, context_kept):
+    use("small-model")
+    question, text = "question " * question_words, "chunk " * 150
+
+    passage = _read(question, context="." * 300, text=text)
+
+    def kept(passage):
+        return [_tokenizer().encode(question, passage).tokens.count(token) for token in ("question", "chunk")]
+
+    assert kept(passage) == kept(text)
+    assert passage == ("." * context_kept + "\n" + text if context_kept else text)
+
+
+def test_without_a_tokenizer_every_byte_counts_as_a_token(fastembed, use, monkeypatch):
+    use("small-model")
+    monkeypatch.delattr(_Encoder, "model")
+
+    assert _read("q" * 100, context="about paging", text="t" * 200) == "about paging\n" + "t" * 200
+    # 512 less 8 for special tokens, 100 and 200 leaves 204 bytes: 68 of these three-byte letters.
+    assert _read("q" * 100, context="\u0915" * 300, text="t" * 200) == "\u0915" * 68 + "\n" + "t" * 200
+    assert _read("q" * 100, context="about paging", text="t" * 900) == "t" * 900
+
+
+def test_a_chunk_without_context_is_read_as_it_is(fastembed, use):
+    """A table with context in only some rows holds NaN in the others."""
+    use("small-model")
+    index = _index(answer_at=0)
+    index.df["context"] = [np.nan, "about 1"] + [np.nan] * (len(index.df) - 2)
+
+    _used(index)
+
+    [read] = _Encoder.seen
+    assert "the answer" in read and "about 1\n" + index.df["text"][1] in read
+    assert not any("nan" in text for text in read)
 
 
 def test_the_model_is_loaded_once(fastembed, use):
