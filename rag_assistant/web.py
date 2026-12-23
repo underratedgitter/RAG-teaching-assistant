@@ -323,6 +323,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         partial = lib.videos / f".{name}.partial"
         try:
             size = await _receive(request, partial, lib.max_upload_bytes, Path(name).suffix.lower())
+            # A large upload takes long enough for its sender to be taken off the course.
+            await run_in_threadpool(access.writer, request)
             os.replace(partial, dest)
         except OSError as e:
             raise HTTPException(500, f"The file could not be saved: {e.strerror or e}") from e
@@ -523,9 +525,9 @@ def main(argv=None):
               "whole number of megabytes, 1 or more, RAG_ACCOUNTS 0 or 1, and RAG_WEB_HOST an "
               "address to listen on.", file=sys.stderr)
         sys.exit(1)
-    if accounts and not Store(Path(root) / DB_NAME).has_instructor():
-        print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
-              "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
+    if accounts and not Store(Path(root) / DB_NAME).has_administrator():
+        print("[ERROR] RAG_ACCOUNTS=1 but there is no administrator to sign in as. Create one with:\n"
+              "  python webapp.py create-user NAME --role administrator", file=sys.stderr)
         sys.exit(1)
     try:
         launch = launch_settings_from_environment(port)

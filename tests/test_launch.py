@@ -36,7 +36,7 @@ def site(library, tmp_path, embed=(MOODLE,), public=PUBLIC, secret=SECRET, old_s
     settings_ = LaunchSettings(secret, public, embed, old_secrets)
     app = web.create_app(library, session_factory=_FakeOllama, scripts=_stages(tmp_path),
                          accounts=True, scrypt_n=CHEAP, launch=settings_)
-    app.state.access.make_user("teacher", PASSWORD, "instructor")
+    app.state.access.make_user("teacher", PASSWORD, "administrator")
     return app
 
 

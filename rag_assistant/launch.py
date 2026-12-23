@@ -1,6 +1,6 @@
 """Signed links that open one course from another site, such as a Moodle page.
 
-An instructor makes a link for a course (`python webapp.py launch-link 2`, or
+A teacher makes a link for a course (`python webapp.py launch-link 2`, or
 the Moodle link button on the page) and pastes it into Moodle as a URL
 resource. Following it signs the visitor in as that course's launch account, a
 student enrolled in that one course, so they can ask questions and play
@@ -95,7 +95,7 @@ class LaunchSettings:
 
 
 class Launch:
-    """The /api/launch route and the instructor's route that makes links."""
+    """The /api/launch route and the route that makes links, for those who manage the course."""
 
     def __init__(self, settings, access):
         self._secret = settings.secret
@@ -111,12 +111,10 @@ class Launch:
         router = APIRouter()
         router.add_api_route("/launch", self._launch, methods=["GET"])
         router.add_api_route("/courses/{course_id:int}/launch-link", self._link, methods=["GET"],
-                             dependencies=[Depends(self._access.instructor)])
+                             dependencies=[Depends(self._access.manager)])
         return router
 
     def _link(self, course_id: int, days: int = 30, embed: bool = False):
-        if self._access.store.course(course_id) is None:
-            raise HTTPException(404, "No such course.")
         if embed and not self.embed_origins:
             raise HTTPException(409, "Embedding is off: set RAG_EMBED_ORIGINS to the site that will frame this page.")
         try:
@@ -131,7 +129,7 @@ class Launch:
         signed = any(hmac.compare_digest(sign(secret, course, expires, bool(embed)).encode("utf-8"),
                                          sig.encode("utf-8")) for secret in secrets)
         if not signed or expires < time.time():
-            raise HTTPException(403, "This link is not valid or has expired. Ask your instructor for a new one.")
+            raise HTTPException(403, "This link is not valid or has expired. Ask your teacher for a new one.")
         if embed and not self.embed_origins:
             raise HTTPException(403, "This link is for embedding, which is switched off.")
         store = self._access.store

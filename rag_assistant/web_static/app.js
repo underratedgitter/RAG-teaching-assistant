@@ -11,6 +11,10 @@ let user = null;
 let accounts = false;
 let courseId = null;
 
+// What the page offers follows the role; the server checks every request itself.
+const isAdministrator = () => user.role === "administrator";
+const isStaff = () => isAdministrator() || user.role === "teacher";
+
 // The lecture routes of the course on show.
 const base = () => "/api/courses/" + courseId;
 
@@ -283,7 +287,10 @@ async function loadCourses(select) {
   const none = courses.length === 0;
   $("lectures").hidden = none;
   $("ask").hidden = none;
-  show("course-message", none ? "You are not enrolled in any course yet." : "");
+  $("language-label").hidden = none || !isStaff();
+  $("launch-button").hidden = none || !isStaff();
+  show("course-message", !none ? "" : isStaff() ? "No course is assigned to you yet: ask an administrator."
+    : "You are not enrolled in any course yet.");
   if (none) { courseId = null; return; }
   const wanted = select || Number(new URLSearchParams(location.search).get("course"));
   picker.value = String(courses.some((course) => course.id === wanted) ? wanted : courses[0].id);
@@ -347,29 +354,69 @@ async function createCourse(event) {
   }
 }
 
-async function loadPeople() {
-  const visible = accounts && user.role === "instructor";
-  $("people").hidden = !visible;
-  if (!visible) { return; }
-  try {
-    const [enrolled, everyone] = await Promise.all([
-      api(base() + "/students"), api("/api/users")]);
-    const list = $("student-list");
-    list.replaceChildren();
-    for (const student of enrolled) {
-      const item = document.createElement("li");
-      item.textContent = student.username + " ";
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "Remove";
-      remove.addEventListener("click", () => changeEnrollment("DELETE", student.id));
-      item.appendChild(remove);
-      list.appendChild(item);
+const ROLES = ["student", "teacher", "administrator"];
+
+function send(method, path, body) {
+  return api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// One line per person, each with a Remove button that calls `remove(person)`.
+function peopleList(people, remove) {
+  return people.map((person) => {
+    const item = document.createElement("li");
+    item.textContent = person.username + " ";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Remove";
+    button.addEventListener("click", () => remove(person));
+    item.appendChild(button);
+    return item;
+  });
+}
+
+// Offers the people who have `role` and are not in the course already.
+function offerOthers(everyone, role, inCourse, picker, button) {
+  const here = new Set(inCourse.map((person) => person.id));
+  const others = everyone.filter((person) => person.role === role && !here.has(person.id));
+  $(picker).replaceChildren(...others.map((person) => option(person.id, person.username)));
+  $(button).disabled = others.length === 0;
+}
+
+function accountLine(person) {
+  const item = document.createElement("li");
+  const label = document.createElement("label");
+  label.textContent = person.username + " ";
+  const role = document.createElement("select");
+  role.replaceChildren(...ROLES.map((name) => option(name, name)));
+  role.value = person.role;
+  role.disabled = person.id === user.id || person.username.toLowerCase().startsWith("moodle-course-");
+  role.addEventListener("change", () => {
+    if (!confirm("Change the role of " + person.username + " to " + role.value + "? This takes them out of their courses.")) {
+      role.value = person.role;
+      return;
     }
-    const here = new Set(enrolled.map((student) => student.id));
-    const others = everyone.filter((person) => person.role === "student" && !here.has(person.id));
-    $("student-pick").replaceChildren(...others.map((person) => option(person.id, person.username)));
-    $("enroll-button").disabled = others.length === 0;
+    changeStaff(() => send("PUT", "/api/users/" + encodeURIComponent(person.id) + "/role", { role: role.value }),
+      person.username + " is now: " + role.value + ".");
+  });
+  label.appendChild(role);
+  item.appendChild(label);
+  return item;
+}
+
+async function loadPeople() {
+  $("people").hidden = !(accounts && isStaff());
+  $("staff").hidden = !(accounts && isAdministrator());
+  $("enroll-form").hidden = isAdministrator();    // an administrator picks from every student
+  if ($("people").hidden) { return; }
+  try {
+    const [enrolled, everyone, teachers] = await Promise.all([
+      api(base() + "/students"), api("/api/users"), isAdministrator() ? api(base() + "/teachers") : []]);
+    $("student-list").replaceChildren(...peopleList(enrolled, (person) => changeEnrollment("DELETE", person.id)));
+    offerOthers(everyone, "student", enrolled, "student-pick", "enroll-button");
+    if (!isAdministrator()) { return; }
+    $("teacher-list").replaceChildren(...peopleList(teachers, (person) => changeTeacher("DELETE", person.id)));
+    offerOthers(everyone, "teacher", teachers, "teacher-pick", "assign-button");
+    $("account-list").replaceChildren(...everyone.map(accountLine));
   } catch (e) {
     show("people-message", e.message, "error");
   }
@@ -385,21 +432,42 @@ async function changeEnrollment(method, studentId) {
   await loadPeople();
 }
 
-async function createStudent(event) {
+async function enrollByName(event) {
   event.preventDefault();
   try {
-    await api("/api/users", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: $("user-name").value, password: $("user-password").value, role: "student" }),
-    });
-    $("user-name").value = "";
-    $("user-password").value = "";
-    show("people-message", "Student created: now enroll them in this course.");
-    await loadPeople();
+    await send("POST", base() + "/students", { username: $("enroll-name").value });
+    $("enroll-name").value = "";
+    show("people-message", "");
   } catch (e) {
     show("people-message", e.message, "error");
   }
+  await loadPeople();
+}
+
+// Runs one change an administrator made, says how it went and shows the lists as they now are.
+async function changeStaff(change, done) {
+  try {
+    await change();
+    show("staff-message", done);
+  } catch (e) {
+    show("staff-message", e.message, "error");
+  }
+  await loadPeople();
+}
+
+function changeTeacher(method, teacherId) {
+  return changeStaff(() => api(base() + "/teachers/" + encodeURIComponent(teacherId), { method }), "");
+}
+
+function createAccount(event) {
+  event.preventDefault();
+  const role = $("user-role").value;
+  return changeStaff(async () => {
+    await send("POST", "/api/users", { username: $("user-name").value, password: $("user-password").value, role });
+    $("user-name").value = "";
+    $("user-password").value = "";
+  }, role === "administrator" ? "Administrator created."
+    : "Account created: now add the " + role + " to their courses.");
 }
 
 async function start() {
@@ -414,15 +482,13 @@ async function start() {
     return;
   }
   if (!user) { $("login-section").hidden = false; return; }
-  const instructor = user.role === "instructor";
   $("app").hidden = false;
   $("who").textContent = accounts ? user.username + " (" + user.role + ")" : "";
   $("logout-button").hidden = !accounts;
-  $("course-form").hidden = !instructor;
-  $("language-label").hidden = !instructor;
-  $("launch-button").hidden = !instructor;
-  $("upload-tools").hidden = !instructor;
-  $("process-button").hidden = !instructor;
+  $("course-form").hidden = !isAdministrator();
+  $("upload-tools").hidden = !isStaff();
+  $("process-button").hidden = !isStaff();
+  $("user-role").replaceChildren(...ROLES.map((name) => option(name, name)));
   try {
     await loadCourses();
   } catch (e) {
@@ -439,7 +505,11 @@ $("launch-button").addEventListener("click", showLaunchLink);
 $("enroll-button").addEventListener("click", () => {
   if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
 });
-$("user-form").addEventListener("submit", createStudent);
+$("enroll-form").addEventListener("submit", enrollByName);
+$("assign-button").addEventListener("click", () => {
+  if ($("teacher-pick").value) { changeTeacher("PUT", $("teacher-pick").value); }
+});
+$("user-form").addEventListener("submit", createAccount);
 $("upload-button").addEventListener("click", upload);
 $("process-button").addEventListener("click", process);
 $("ask-form").addEventListener("submit", ask);
