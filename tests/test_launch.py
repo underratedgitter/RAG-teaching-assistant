@@ -2,6 +2,8 @@
 
 Same setup as test_accounts.py: a temporary library, a fake Ollama, stub stages.
 """
+import hashlib
+import hmac
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -30,8 +32,8 @@ PUBLIC = "https://rag.example.edu"
 MOODLE = "https://moodle.example.edu"
 
 
-def site(library, tmp_path, embed=(MOODLE,), public=PUBLIC):
-    settings_ = LaunchSettings(SECRET, public, embed)
+def site(library, tmp_path, embed=(MOODLE,), public=PUBLIC, secret=SECRET, old_secrets=()):
+    settings_ = LaunchSettings(secret, public, embed, old_secrets)
     app = web.create_app(library, session_factory=_FakeOllama, scripts=_stages(tmp_path),
                          accounts=True, scrypt_n=CHEAP, launch=settings_)
     app.state.access.make_user("teacher", PASSWORD, "instructor")
@@ -265,6 +267,76 @@ def test_unsafe_settings_are_refused(secret, public, origins):
 def test_plain_http_is_allowed_on_localhost_only():
     assert LaunchSettings(SECRET, "http://localhost:8000").host == "localhost"
     assert LaunchSettings(SECRET, "http://127.0.0.1:8000").host == "127.0.0.1"
+
+
+# -- replacing the secret ------------------------------------------------------
+
+NEW_SECRET = "n" * 40
+
+
+def _without_key(path):
+    """The link as it was made before links named their key."""
+    before, _, after = path.partition("&key=")
+    return before + "&" + after.partition("&")[2]
+
+
+@pytest.mark.parametrize("made", [lambda path: path, _without_key])
+def test_a_link_outlives_its_secret_only_while_that_is_listed_as_old(library, tmp_path, made):
+    course = make_course(teacher_client(site(library, tmp_path)))
+    path = made(_query(course))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+
+    listed = web.create_app(library, session_factory=_FakeOllama, scripts=_stages(tmp_path / "a"), accounts=True,
+                            scrypt_n=CHEAP, launch=LaunchSettings(NEW_SECRET, PUBLIC, (), ["o" * 40, SECRET]))
+    dropped = web.create_app(library, session_factory=_FakeOllama, scripts=_stages(tmp_path / "b"), accounts=True,
+                             scrypt_n=CHEAP, launch=LaunchSettings(NEW_SECRET, PUBLIC, (), ["o" * 40]))
+
+    assert client(listed).get(path, follow_redirects=False).status_code == 303
+    assert client(dropped).get(path, follow_redirects=False).status_code == 403
+
+
+def test_a_link_made_before_key_ids_still_works(library, tmp_path):
+    app = site(library, tmp_path)
+    course = make_course(teacher_client(app))
+    # As the previous version signed and wrote it.
+    expires = int(time.time()) + 86400
+    message = f"rag-launch-v1|{course}|{expires}|0".encode()
+    sig = hmac.new(SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+    reply = client(app).get(f"/api/launch?course={course}&expires={expires}&embed=0&sig={sig}",
+                            follow_redirects=False)
+
+    assert reply.status_code == 303
+
+
+def test_new_links_are_signed_with_the_current_secret_only(library, tmp_path):
+    app = site(library, tmp_path, secret=NEW_SECRET, old_secrets=[SECRET])
+    course = make_course(teacher_client(app))
+
+    key = parse_qs(urlsplit(link_path(app, course)).query)["key"]
+
+    assert key == [launch_module.key_id(NEW_SECRET)]
+
+
+@pytest.mark.parametrize("key", [launch_module.key_id("o" * 40), "unknown", "%C3%A9"])
+def test_a_link_that_names_another_key_is_refused(library, tmp_path, key):
+    app = site(library, tmp_path, old_secrets=["o" * 40])
+    course = make_course(teacher_client(app))
+    path = _query(course).replace(launch_module.key_id(SECRET), key)
+
+    assert client(app).get(path).status_code == 403
+
+
+def test_old_secrets_come_from_the_environment_and_must_be_long(monkeypatch):
+    monkeypatch.setenv("RAG_LAUNCH_SECRET", NEW_SECRET)
+    monkeypatch.delenv("RAG_PUBLIC_URL", raising=False)
+    monkeypatch.setenv("RAG_LAUNCH_OLD_SECRETS", f"{SECRET}, {'o' * 40}")
+    assert web.launch_settings_from_environment("8000").old_secrets == (SECRET, "o" * 40)
+
+    monkeypatch.setenv("RAG_LAUNCH_OLD_SECRETS", "short")
+    with pytest.raises(ValueError, match="RAG_LAUNCH_OLD_SECRETS"):
+        web.launch_settings_from_environment("8000")
 
 
 # -- the command and the environment -----------------------------------------
