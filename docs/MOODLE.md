@@ -44,9 +44,11 @@ Set `RAG_EMBED_ORIGINS`, make the link with `--embed` (or tick it through the AP
 ## Revoking
 
 - One link: wait for it to expire; links cannot be revoked one at a time.
-- One course: remove `moodle-course-<id>` from that course's students; links no longer re-enrol it (an enrolment is made only when the account is first created).
+- One course, all links so far: delete the `moodle-course-<id>` account as an administrator, with `DELETE /api/users/<id>`. The links are refused and open visits end at once. Then make a new link for Moodle; the first visit makes the account again. The same happens by itself when a teacher is removed from the course, gets another role or is deleted.
+- One course, for good: remove `moodle-course-<id>` from that course's students. Visitors stop reading at once, the links made so far are refused, and new ones open nothing until you add the account to the course again (the old links stay refused).
 - All links: change `RAG_LAUNCH_SECRET` and restart, without listing the old one in `RAG_LAUNCH_OLD_SECRETS`.
-- Sessions already open: as an administrator, delete the `moodle-course-<id>` account with `DELETE /api/users/<id>` (its sessions go with it), or wait 8 hours. A deleted account is made again, and enrolled again, the next time a valid link is followed.
+- An administrator who leaves: their links are not ended by removing them, because they could make links for every course. Change the secret, or end the links course by course as above.
+- Sessions already open: they end as said above, or by themselves after 8 hours; changing the secret does not end them. An answer or a part of a video already being sent is finished.
 
 ## Replacing the secret
 
