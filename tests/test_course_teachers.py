@@ -5,6 +5,7 @@ Algebra, where "sam" is a student; "ben" teaches Biology, where "sue" is.
 Nobody but the boss may open the default course.
 """
 import asyncio
+import json
 import re
 import sqlite3
 import threading
@@ -18,7 +19,7 @@ from fastapi.routing import iter_route_contexts  # noqa: E402
 from test_accounts import CHEAP, PASSWORD, Site, _typed, enrol, make_course  # noqa: E402
 from test_web import MP4, _FakeOllama, _stages, _write_index, settings  # noqa: E402,F401
 
-from rag_assistant import access, web  # noqa: E402
+from rag_assistant import access, answer, rerank, web  # noqa: E402
 from rag_assistant.launch import LaunchSettings  # noqa: E402
 from rag_assistant.store import DB_NAME, LastAdministrator, Store  # noqa: E402
 
@@ -591,3 +592,69 @@ def test_giving_a_teacher_a_role_they_have_or_removing_a_student_keeps_the_links
     school.unassign(school.algebra, "ben")      # does not teach it
 
     assert visit(school, link)[1] == 303
+
+
+# ── what search, the reranker and the answer model get to read ──────────────
+
+@pytest.fixture
+def read_by_models(school, monkeypatch):
+    """Every text a model was given, with reranking on and a chunk context that names its course."""
+    texts = []
+
+    class Encoder:
+        def rerank(self, question, passages):
+            texts.extend(passages)
+            return [0.0] * len(passages)
+
+    def post(self, url, json=None, timeout=None):
+        texts.append(str(json.get("prompt") or json["input"]))
+        return ask_ollama(self, url, json=json, timeout=timeout)
+
+    ask_ollama = _FakeOllama.post
+    monkeypatch.setattr(_FakeOllama, "post", post)
+    monkeypatch.setattr(answer, "RERANK_MODEL", "small-model")
+    monkeypatch.setattr(rerank, "_load", lambda: (Encoder(), None))
+    for course, name in ((school.algebra, "algebra"), (school.biology, "biology")):
+        path = school.library / "courses" / str(course) / "chunks.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        for chunk in saved["chunks"]:
+            chunk.update(text=f"{name} words", context=f"{name} section")
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    return texts
+
+
+def ask(client, course):
+    return client.post(f"/api/courses/{course}/ask", json={"question": "which words?"})
+
+
+@pytest.mark.parametrize("name", ["ann", "sam", "a visitor"])
+def test_models_read_only_the_course_a_person_may_open(school, read_by_models, name):
+    if name == "a visitor":
+        link = school.boss.get(f"/api/courses/{school.algebra}/launch-link").json()["url"]
+        person = school.client()
+        person.get(link, follow_redirects=False)
+        person.headers["X-CSRF-Token"] = person.get("/api/me").json()["csrf_token"]
+    else:
+        person = school.sign_in(name)
+    assert ask(school.boss, school.biology).status_code == 200      # so the other index is in memory
+    assert "biology section\nbiology words" in read_by_models
+    read_by_models.clear()
+
+    refused = ask(person, school.biology)
+
+    assert (refused.status_code, refused.json()) == NO_COURSE
+    assert read_by_models == []
+
+    assert ask(person, school.algebra).status_code == 200
+    assert "algebra section\nalgebra words" in read_by_models
+    assert "biology" not in " ".join(read_by_models)
+
+
+def test_a_removed_teachers_question_reaches_no_model(school, ann, read_by_models):
+    assert ask(ann, school.algebra).status_code == 200
+    read_by_models.clear()
+
+    school.unassign(school.algebra, "ann")
+
+    assert ask(ann, school.algebra).status_code == 404
+    assert read_by_models == []
