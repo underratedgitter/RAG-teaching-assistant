@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import requests
 
@@ -192,6 +193,14 @@ def test_a_keyword_in_the_context_finds_the_chunk():
     chunks = [{"text": WORDS, "context": "TLB"}, {"text": WORDS}, {"text": WORDS, "context": None}]
 
     assert np.flatnonzero(KeywordIndex(searchable(c) for c in chunks).scores("tlb")).tolist() == [0]
+
+
+def test_a_missing_context_adds_no_word():
+    """Records from a table with context in only some rows hold NaN in the others."""
+    from rag_assistant.keywords import searchable
+    records = pd.DataFrame.from_records([{"text": WORDS, "context": "TLB"}, {"text": WORDS}]).to_dict("records")
+
+    assert [searchable(record) for record in records] == [f"TLB\n{WORDS}", WORDS]
 
 
 # -- the setting --------------------------------------------------------------

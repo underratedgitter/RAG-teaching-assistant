@@ -484,7 +484,8 @@ ________________________________________________________________________________
             task       = "transcribe",
             beam_size  = 1,
             vad_filter = True,
-            condition_on_previous_text = True
+            condition_on_previous_text = False,
+            initial_prompt = None
         )
 
         language="en"
@@ -514,10 +515,15 @@ ________________________________________________________________________________
              Keep audio in its original language.
              Alternative is "translate" which would convert everything to English.
 
-        condition_on_previous_text=True
-             Each audio segment is transcribed with awareness of what came before.
-             Essential for long lectures. Prevents repetition and context loss
-             that would occur if every segment were treated independently.
+        condition_on_previous_text=False
+             Each 30-second window is transcribed on its own. With True, a
+             mistake or a repeated phrase in one window can carry into all the
+             windows after it. WHISPER_CONDITION_ON_PREVIOUS_TEXT=1 turns it on.
+
+        initial_prompt=None
+             Text given to the model as if it came before the recording, to
+             steer the spelling of names and terms. Set WHISPER_INITIAL_PROMPT.
+             It only reaches the first window unless the setting above is on.
 
 
   7.5  JSON OUTPUT FORMAT
@@ -767,7 +773,7 @@ ________________________________________________________________________________
         Greedy decode (beam_size=1)      mp3_to_json.py        Several times faster decode
         VAD silence removal              mp3_to_json.py        Pauses cost nothing
         Model stays resident             mp3_to_json.py        No per-file re-allocation
-        condition_on_previous_text       mp3_to_json.py        Coherent transcription
+        condition_on_previous_text=False mp3_to_json.py        Errors do not carry over
         Batch embeddings (128 at once)   preprocess_json.py    ~100x fewer API calls
         HTTP retry with backoff          preprocess_json.py    Survives Ollama hiccups
         float32 instead of float64       preprocess_json.py    Half matrix memory

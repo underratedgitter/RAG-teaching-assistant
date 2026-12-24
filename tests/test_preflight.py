@@ -74,6 +74,7 @@ def test_the_defaults_are_valid():
     ("WHISPER_LANGUAGE", "english"),
     ("WHISPER_LANGUAGE", "EN"),
     ("WHISPER_LANGUAGE", ""),
+    ("WHISPER_CONDITION_ON_PREVIOUS_TEXT", "true"),
     ("WHISPER_CPU_THREADS", "-2"),
     ("CLEAR_ON_START", "yes"),
 ])
@@ -99,6 +100,9 @@ def test_a_bad_value_names_the_variable_and_the_rule(name, value):
     ("WHISPER_LANGUAGE", "auto"),
     ("WHISPER_LANGUAGE", "de"),
     ("WHISPER_LANGUAGE", "yue"),
+    ("WHISPER_CONDITION_ON_PREVIOUS_TEXT", "1"),
+    ("WHISPER_INITIAL_PROMPT", "Lecture on TLBs and ASIDs."),
+    ("WHISPER_INITIAL_PROMPT", ""),
     ("WHISPER_CPU_THREADS", "0"),
     ("CLEAR_ON_START", "1"),
 ])
