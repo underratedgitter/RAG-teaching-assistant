@@ -99,7 +99,7 @@ NOT_COURSE_ROUTES = {
     ("GET", "/"), ("GET", "/api/me"), ("POST", "/api/me/password"), ("POST", "/api/login"),
     ("POST", "/api/logout"), ("GET", "/api/launch"), ("GET", "/api/courses"), ("POST", "/api/courses"),
     ("GET", "/api/users"), ("POST", "/api/users"), ("DELETE", "/api/users/{user_id}"),
-    ("PUT", "/api/users/{user_id}/role"),
+    ("PUT", "/api/users/{user_id}/role"), ("POST", "/api/users/import"), ("POST", "/api/users/import/preview"),
 }
 
 

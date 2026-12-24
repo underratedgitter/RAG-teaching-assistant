@@ -16,7 +16,11 @@ import logging
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import closing, contextmanager
+from typing import NamedTuple
+
+from .passwords import is_one_time
 
 DB_NAME = "webapp.db"
 SCHEMA_VERSION = 1      # PRAGMA user_version; 0 is every database made before roles were split
@@ -114,6 +118,14 @@ class NewerDatabase(Exception):
     """The database was made by a version after this one, which cannot know what it would break."""
 
 
+class Roster(NamedTuple):
+    """What a class file is compared with; usernames in lower case."""
+
+    courses: list[tuple[int, str]]      # (id, title) of every course
+    roles: dict[str, str]              # current roles of the accounts named in the file
+    enrolled: set[tuple[str, int]]      # (username, course id) of those people
+
+
 def _digest(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -138,10 +150,14 @@ def is_shared(username):
 
 
 class Store:
-    def __init__(self, path, default_title="Default course"):
+    def __init__(self, path, default_title="Default course", *, upgrade=True):
         self.path = str(path)
         with closing(sqlite3.connect(self.path, timeout=10, isolation_level=None)) as db:
-            misplaced = [] if self._is_current(db) else self._upgrade(db, default_title)
+            misplaced = []
+            if not self._is_current(db):
+                if not upgrade:
+                    raise ValueError("Start the app to upgrade the library before importing a class.")
+                misplaced = self._upgrade(db, default_title)
         for username, course_id, title in misplaced:
             _log.warning("The Moodle account %s is enrolled in course %s (%s), which is not its own. "
                          "It cannot open that course; nothing was deleted (see docs/ACCOUNTS.md).",
@@ -374,13 +390,13 @@ class Store:
         return token, csrf
 
     def session(self, token):
-        """(user, CSRF token) for a live session token, else None."""
+        """(user, CSRF token, whether their password is a one-time one) for a live session token, else None."""
         with self._db() as db:
             row = db.execute(
-                "SELECT u.id, u.username, u.role, s.csrf_token FROM sessions s "
+                "SELECT u.id, u.username, u.role, s.csrf_token, u.password_hash FROM sessions s "
                 "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at >= ?",
                 (_digest(token), time.time())).fetchone()
-        return None if row is None else (_user(row), row[3])
+        return None if row is None else (_user(row), row[3], is_one_time(row[4]))
 
     def close_session(self, token):
         with self._db() as db:
@@ -566,6 +582,45 @@ class Store:
 
     def teachers(self, course_id):
         return self._members("teacher", course_id)
+
+    # a class from a file (class_import.py)
+
+    def roster(self, usernames: set[str]) -> Roster:
+        with self._db() as db:
+            db.execute("BEGIN")
+            return self._roster(db, usernames)
+
+    @staticmethod
+    def _roster(db: sqlite3.Connection, usernames: set[str]) -> Roster:
+        roles: dict[str, str] = {}
+        enrolled: set[tuple[str, int]] = set()
+        names = list(usernames)
+        # Stay below SQLite's older parameter limit and avoid scanning enrollments once per student.
+        for start in range(0, len(names), 500):
+            batch = names[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            roles.update(db.execute(
+                f"SELECT lower(username), role FROM users WHERE username IN ({placeholders})", batch))
+            enrolled.update(db.execute(
+                "SELECT lower(u.username), m.course_id FROM enrollments m JOIN users u ON u.id = m.user_id "
+                f"WHERE u.username IN ({placeholders}) AND u.role = 'student' AND {_BELONGS}", batch))
+        return Roster(db.execute("SELECT id, title FROM courses").fetchall(), roles, enrolled)
+
+    def import_class(self, usernames: set[str],
+                     decide: Callable[[Roster], tuple[list[tuple[str, str]], list[tuple[str, int]]]],
+                     by: dict[str, object]) -> None:
+        """Make the student accounts and enrollments that `decide(roster)` gives, or none of them.
+
+        It is asked under the write lock, and gives ([(username, password hash)],
+        [(username, course id)]) or raises to call the import off.
+        """
+        with self.writing(by) as db:
+            accounts, enrollments = decide(self._roster(db, usernames))
+            for username, password_hash in accounts:
+                self._new_user(db, username, password_hash, "student")
+            for username, course_id in enrollments:
+                if self._add_member(db, "student", course_id, "username", username) is None:
+                    raise ValueError(f"{username} cannot be enrolled in course {course_id}.")
 
     # jobs: one processing run per course at a time, run one after another
 
