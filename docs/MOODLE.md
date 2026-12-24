@@ -7,7 +7,7 @@ This is a **signed link**, not LTI 1.3. See [why not LTI](#why-not-lti-13) at th
 ## What you need first
 
 - The app reachable by your students' browsers. By default it answers on `127.0.0.1` only, so for Moodle you put it behind an HTTPS reverse proxy (Caddy, nginx, Traefik) on a name such as `https://rag.example.edu`, forwarding to the app. The app does not do TLS itself. With an `https://` `RAG_PUBLIC_URL` it marks its session cookies `Secure`, so redirect plain HTTP to HTTPS at the proxy. The proxy may rewrite `Host`; browser `Origin` headers are checked against the public address too.
-- Accounts on: `RAG_ACCOUNTS=1` with an instructor created (`python webapp.py create-user NAME --role instructor`).
+- Accounts on: `RAG_ACCOUNTS=1` with an administrator created (`python webapp.py create-user NAME --role administrator`; see [ACCOUNTS.md](ACCOUNTS.md)).
 - Nothing leaves your network: Moodle and the app never call each other. The student's browser is the only link.
 
 ## Set it up
@@ -25,7 +25,7 @@ The app refuses to start if the secret is short, `RAG_ACCOUNTS` is not 1, or the
 
 ## Make a link
 
-As an instructor, pick the course on the page and press **Moodle link**, or run:
+As an administrator or a teacher of the course, pick the course on the page and press **Moodle link**, or run:
 
 ```
 python webapp.py launch-link COURSE_ID --days 30
@@ -33,7 +33,7 @@ python webapp.py launch-link COURSE_ID --days 30
 
 The link works for 1 to 365 days (default 30). In Moodle: *Add an activity or resource → URL*, paste the link, and under *Appearance → Display* choose **In pop-up** or **New window** (the safe choice) or **Embed** (see below).
 
-If the visitor is already signed in to a real account (an instructor testing the link), the link is refused with a message rather than replacing that session: sign out or use a private window.
+If the visitor is already signed in to a real account (a teacher testing the link), the link is refused with a message rather than replacing that session: sign out or use a private window.
 
 What a link does: it signs the visitor in as the account `moodle-course-<id>`, a student enrolled in that one course. They can ask and watch; they cannot upload, process, change settings or see other courses. Everyone following the same link shares that account, so the app does not know who asked what.
 
@@ -44,10 +44,12 @@ Set `RAG_EMBED_ORIGINS`, make the link with `--embed` (or tick it through the AP
 ## Revoking
 
 - One link: wait for it to expire; links cannot be revoked one at a time.
-- One course: remove `moodle-course-<id>` from that course's students; links no longer re-enrol it (an enrolment is made only when the account is first created).
+- One course, all links so far: delete the `moodle-course-<id>` account as an administrator, with `DELETE /api/users/<id>`. The links are refused and open visits end at once. Then make a new link for Moodle; the first visit makes the account again. The same happens by itself when a teacher is removed from the course, gets another role or is deleted.
+- One course, for good: remove `moodle-course-<id>` from that course's students. Visitors stop reading at once, the links made so far are refused, and new ones open nothing until you add the account to the course again (the old links stay refused).
 - All links: change `RAG_LAUNCH_SECRET` and restart, without listing the old one in `RAG_LAUNCH_OLD_SECRETS`.
 - [Restoring a backup](BACKUP.md) ends every link made before it, because course numbers can be given out again. Make new links and replace the old ones in Moodle.
-- Sessions already open: delete the `moodle-course-<id>` account from the Users list (its sessions go with it), or wait 8 hours. A deleted account is made again, and enrolled again, the next time a valid link is followed.
+- An administrator who leaves: their links are not ended by removing them, because they could make links for every course. Change the secret, or end the links course by course as above.
+- Sessions already open: they end as said above, or by themselves after 8 hours; changing the secret does not end them. An answer or a part of a video already being sent is finished.
 
 ## Replacing the secret
 
@@ -80,9 +82,9 @@ Not built. This is what it would take, in the order to build it. Signed links st
 2. **Sign-in request.** A route for Moodle's login initiation: check the issuer and client id, make a random `state` and `nonce`, keep them for a few minutes for one use, and redirect to Moodle's sign-in page. The redirect address is fixed by `RAG_PUBLIC_URL`, never taken from the request.
 3. **Launch.** A route that receives the signed token by form post. Check `state`, the signature (RS256 only) against Moodle's public keys, then issuer, audience, expiry, nonce, deployment id, message type and version. Any failure is one plain refusal, with the reason in the server's log.
 4. **Keys.** Fetch Moodle's public keys over HTTPS, keep them, and fetch again only when a token names an unknown key, with a limit on how often. This is the app's only outgoing call to Moodle.
-5. **People and courses.** Match an account on issuer plus the token's subject, never on name or email, and store neither unless needed. An instructor maps each Moodle course to a course here once; an unmapped one is refused with a message saying so. Map Moodle's teacher role to an instructor of that course only: today's instructor role manages every course, so this needs a per-course role first.
+5. **People and courses.** Match an account on issuer plus the token's subject, never on name or email, and store neither unless needed. An administrator maps each Moodle course to a course here once; an unmapped one is refused with a message saying so. Map Moodle's teacher role to a teacher assigned to that course only, never to an administrator.
 6. **Frames.** The post arrives from another site, so the `state` cookie needs the same `SameSite=None; Secure; Partitioned` treatment as embedding has now, and the same advice for Safari: open in a new window.
 
-**Needs a decision first:** a JWT library with RSA support as a new dependency (do not write one); that the app may call Moodle, when it is otherwise offline; how long student accounts and their questions are kept, since they become personal data; and whether the per-course teacher role is wanted.
+**Needs a decision first:** a JWT library with RSA support as a new dependency (do not write one); that the app may call Moodle, when it is otherwise offline; and how long student accounts and their questions are kept, since they become personal data.
 
 **How to test it:** a fake platform in the test suite that signs tokens with its own key, with one refused token for every check in step 3. Then a real Moodle test site, before any class uses it.

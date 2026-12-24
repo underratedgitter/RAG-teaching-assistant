@@ -67,12 +67,26 @@
     <ul id="student-list"></ul>
     <select id="student-pick"></select>
     <button id="enroll-button" type="button">Enroll</button>
-    <form id="user-form">
-      <input type="text" id="user-name" maxlength="64" placeholder="New student's username" autocomplete="off">
-      <input type="password" id="user-password" maxlength="128" placeholder="Password (10 or more characters)" autocomplete="new-password">
-      <button type="submit">Create student</button>
+    <form id="enroll-form" hidden>
+      <input type="text" id="enroll-name" maxlength="64" placeholder="Another student's username" autocomplete="off">
+      <button type="submit">Enroll by username</button>
     </form>
     <p id="people-message" role="status"></p>
+  </section>
+  <section id="staff" hidden>
+    <h2>Teachers of this course</h2>
+    <ul id="teacher-list"></ul>
+    <select id="teacher-pick"></select>
+    <button id="assign-button" type="button">Assign</button>
+    <h2>Accounts</h2>
+    <ul id="account-list"></ul>
+    <form id="user-form">
+      <input type="text" id="user-name" maxlength="64" placeholder="New username" autocomplete="off">
+      <input type="password" id="user-password" maxlength="128" placeholder="Password (10 or more characters)" autocomplete="new-password">
+      <label>Role <select id="user-role"></select></label>
+      <button type="submit">Create account</button>
+    </form>
+    <p id="staff-message" role="status"></p>
   </section>
   </div>
 </main>

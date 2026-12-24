@@ -74,7 +74,7 @@ def library(tmp_path):
     root.mkdir()
     add_lecture(root)
     db = store.Store(root / store.DB_NAME)
-    db.create_user("teacher", "hash", "instructor")
+    db.create_user("teacher", "hash", "administrator")
     return root
 
 
@@ -117,7 +117,7 @@ def test_a_restored_library_signs_in_lists_courses_searches_and_plays(tmp_path, 
     library.mkdir()
     add_lecture(library)
     site = Site(library, tmp_path)
-    site.user("teacher", "instructor")
+    site.user("teacher", "administrator")
     student_id = site.user("student", "student")
     teacher = site.sign_in("teacher")
     course = make_course(teacher, "Algorithms \u0905")
@@ -309,6 +309,27 @@ def test_a_backup_during_writes_holds_whole_transactions_only(library, tmp_path,
     assert run("restore", tmp_path / "2.tar", library=new)[0] == 0
     assert query(new / store.DB_NAME, "SELECT a FROM pairs GROUP BY a HAVING COUNT(*) != 2") == []
     assert query(new / store.DB_NAME, "SELECT COUNT(*) > 0 FROM pairs") == [(1,)]
+
+
+def test_a_journal_removed_while_measuring_space_does_not_fail_backup(library, tmp_path, monkeypatch):
+    journal = library / f"{store.DB_NAME}-journal"
+    journal.write_bytes(b"transient")
+    real_stat = Path.stat
+    calls = 0
+
+    def vanishing_stat(self, *args, **kwargs):
+        nonlocal calls
+        if self == journal and kwargs.get("follow_symlinks", True):
+            calls += 1
+            if calls == 1:      # SQLite removes the journal before stat() measures it
+                journal.unlink()
+                raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", vanishing_stat)
+    manifest = backup.backup(library, tmp_path / "b.tar", say=lambda *_: None)
+    assert calls == 1
+    assert manifest["format"] == backup.FORMAT
 
 
 def test_a_change_that_is_not_committed_is_not_in_the_backup(library, tmp_path, new, run):

@@ -56,7 +56,8 @@ def library(tmp_path):
 @pytest.fixture
 def site(library, tmp_path):
     site = Site(library, tmp_path)
-    site.teacher_id = site.user("teacher", "instructor")
+    # "teacher" manages every course: teachers of one course are in test_course_teachers.py
+    site.teacher_id = site.user("teacher", "administrator")
     site.student_id = site.user("student", "student")
     return site
 
@@ -218,7 +219,7 @@ def test_a_second_course_waits_its_turn(library, tmp_path):
     assert waiting["state"] == "done"
 
 
-def test_only_an_instructor_may_set_a_courses_language(site, teacher, student):
+def test_only_staff_may_set_a_courses_language(site, teacher, student):
     course = make_course(teacher)
 
     assert site.client().put(f"/api/courses/{course}/language", json={"language": "hi"}).status_code == 401
@@ -260,7 +261,7 @@ def test_signing_in_sets_a_locked_down_cookie_and_names_the_user(site):
     reply = site.client().post("/api/login", json={"username": "teacher", "password": PASSWORD})
 
     assert reply.status_code == 200
-    assert reply.json()["user"] == {"id": site.teacher_id, "username": "teacher", "role": "instructor"}
+    assert reply.json()["user"] == {"id": site.teacher_id, "username": "teacher", "role": "administrator"}
     cookie = reply.headers["set-cookie"].lower()
     assert "rag_session=" in cookie and "httponly" in cookie and "samesite=strict" in cookie
     assert reply.headers["cache-control"] == "no-store"
@@ -464,7 +465,7 @@ def test_a_request_from_another_site_is_refused_even_with_a_valid_token(site, te
 
 # ── roles ───────────────────────────────────────────────────────────────────
 
-def test_an_instructor_sees_every_course_and_a_student_only_theirs(site, teacher, student):
+def test_an_administrator_sees_every_course_and_a_student_only_theirs(site, teacher, student):
     second = make_course(teacher)
     enrol(teacher, second, site.student_id)
 
@@ -498,7 +499,7 @@ def test_a_student_can_read_and_ask_in_their_course(site, teacher, student, libr
     ("post", "/api/courses/{c}/process", {}),
     ("post", "/api/courses", {"json": {"title": "Mine"}}),
     ("get", "/api/users", {}),
-    ("post", "/api/users", {"json": {"username": "abc", "password": PASSWORD, "role": "instructor"}}),
+    ("post", "/api/users", {"json": {"username": "abc", "password": PASSWORD, "role": "administrator"}}),
     ("delete", "/api/users/1", {}),
     ("get", "/api/courses/{c}/students", {}),
     ("put", "/api/courses/{c}/students/2", {}),
@@ -524,7 +525,7 @@ def test_a_student_cannot_upload_even_where_they_may_read(site, teacher, student
 
 # ── managing people ─────────────────────────────────────────────────────────
 
-def test_an_instructor_creates_a_student_who_can_then_sign_in(site, teacher):
+def test_an_administrator_creates_a_student_who_can_then_sign_in(site, teacher):
     reply = teacher.post("/api/users", json={"username": "ada.l", "password": PASSWORD, "role": "student"})
 
     assert reply.status_code == 201
@@ -552,7 +553,7 @@ def test_deleting_a_user_ends_their_sessions(site, teacher, student):
     assert student.get("/api/courses").status_code == 401
 
 
-def test_an_instructor_cannot_delete_themselves(site, teacher):
+def test_an_administrator_cannot_delete_themselves(site, teacher):
     assert teacher.delete(f"/api/users/{site.teacher_id}").status_code == 409
     assert teacher.delete("/api/users/9999").status_code == 404
     assert teacher.delete("/api/users/" + "9" * 30).status_code == 404
@@ -610,14 +611,14 @@ def _typed(*answers):
 
 def test_create_user_makes_an_account_that_can_sign_in(library, tmp_path, capsys):
     code = access.create_user_command(
-        ["boss", "--role", "instructor"], library, _typed(PASSWORD, PASSWORD))
+        ["boss", "--role", "administrator"], library, _typed(PASSWORD, PASSWORD))
 
     assert code == 0
-    assert "Created the instructor boss" in capsys.readouterr().out
+    assert "Created the administrator boss" in capsys.readouterr().out
     client = web.create_app(library, scripts=_stages(tmp_path), accounts=True)
     reply = TestClient(client, base_url="http://localhost").post(
         "/api/login", json={"username": "boss", "password": PASSWORD})
-    assert reply.status_code == 200 and reply.json()["user"]["role"] == "instructor"
+    assert reply.status_code == 200 and reply.json()["user"]["role"] == "administrator"
 
 
 def test_create_user_defaults_to_a_student(library):
@@ -654,10 +655,10 @@ def test_main_runs_create_user(monkeypatch, library):
         argv, root, _typed(PASSWORD, PASSWORD)))
 
     with pytest.raises(SystemExit) as stop:
-        web.main(["create-user", "boss", "--role", "instructor"])
+        web.main(["create-user", "boss", "--role", "administrator"])
 
     assert stop.value.code == 0
-    assert store.Store(library / "webapp.db").has_instructor()
+    assert store.Store(library / "webapp.db").has_administrator()
 
 
 def test_main_will_not_start_with_accounts_on_and_nobody_to_sign_in_as(monkeypatch, library, capsys):
@@ -682,10 +683,10 @@ def test_an_unclear_accounts_setting_is_an_error_not_silently_off(monkeypatch, c
     assert "RAG_ACCOUNTS" in capsys.readouterr().err
 
 
-def test_main_starts_with_accounts_on_once_an_instructor_exists(monkeypatch, library):
+def test_main_starts_with_accounts_on_once_an_administrator_exists(monkeypatch, library):
     monkeypatch.setenv("RAG_LIBRARY", str(library))
     monkeypatch.setenv("RAG_ACCOUNTS", "1")
-    access.create_user_command(["boss", "--role", "instructor"], library, _typed(PASSWORD, PASSWORD))
+    access.create_user_command(["boss", "--role", "administrator"], library, _typed(PASSWORD, PASSWORD))
     served = {}
     uvicorn = pytest.importorskip("uvicorn")
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: served.update(app=app, **kw))

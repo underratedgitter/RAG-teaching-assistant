@@ -73,13 +73,13 @@ The image itself sets `RAG_LIBRARY=/data` and `RAG_WEB_HOST=0.0.0.0` (listen on 
 
 ### Sign-in for a shared computer
 
-By default there are no accounts. To use the course and sign-in features (README: [Web app](../README.md#web-app)), create an instructor inside the container, then switch accounts on:
+By default there are no accounts. To use the course and sign-in features (README: [Web app](../README.md#web-app)), create an administrator inside the container, then switch accounts on:
 
 ```bash
-docker compose exec app python webapp.py create-user NAME --role instructor   # asks for the password
+docker compose exec app python webapp.py create-user NAME --role administrator   # asks for the password
 ```
 
-Add `RAG_ACCOUNTS: "1"` under `environment:` for `app` and run `docker compose up -d`. The accounts are stored in the `library` volume. The port stays published on this computer only.
+Add `RAG_ACCOUNTS: "1"` under `environment:` for `app` and run `docker compose up -d`. The accounts are stored in the `library` volume. Teachers and students are then added from the page: see [ACCOUNTS.md](ACCOUNTS.md). The port stays published on this computer only.
 
 ### Updating
 

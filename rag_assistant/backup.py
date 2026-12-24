@@ -38,11 +38,11 @@ from pathlib import Path
 from .index import CACHE_DIR
 from .library_lock import COURSES, JOURNAL, BackupError, locked
 from .media import is_video
-from .store import DB_NAME, DEFAULT_COURSE, Store
+from .store import DB_NAME, DEFAULT_COURSE, SCHEMA_VERSION, Store
 from .vectorstore import STORE_NAME
 
 FORMAT = 1                  # of the archive
-DATA_VERSION = 1            # of the library inside it: 1 more than the newest user_version of webapp.db
+DATA_VERSION = SCHEMA_VERSION + 1   # of the library inside it: 1 more than the newest user_version of webapp.db
 PREFIX = "library/"
 MANIFEST = "manifest.json"
 
@@ -126,7 +126,13 @@ def _is_kind(path):
 
 
 def _check_kind(path):
-    if os.path.lexists(path) and not _is_kind(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    is_file = path.name in (*INDEX_FILES, *DATABASES)
+    ok = stat.S_ISREG(info.st_mode) if is_file else stat.S_ISDIR(info.st_mode)
+    if not (ok and os.path.normcase(os.path.realpath(path)) == os.path.normcase(path)):
         raise BackupError(f"{path} is a link, or not the kind of file that belongs there, so nothing was done. "
                           "Put the real file or folder in its place.")
 
@@ -329,8 +335,11 @@ def backup(root, output, videos=True, say=print):
 def _write_archive(root, work, videos, say):
     before = _look(root)
     seen, other = before
-    database = sum((root / name).stat().st_size for name in DATABASES
-                   if name.startswith(DB_NAME) and (root / name).exists())
+    database = 0
+    for name in DATABASES:
+        if name.startswith(DB_NAME):
+            with suppress(FileNotFoundError):
+                database += (root / name).stat().st_size
     # Databases are copied, and that of the app brought up to date, before they go into the archive.
     _need_space(work, sum(info[0] for path, info in seen.items() if videos or not _in_videos(path))
                 + sum(info[0] for path, info in seen.items() if path.endswith(STORE_NAME))

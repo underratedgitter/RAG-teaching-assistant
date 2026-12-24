@@ -1,5 +1,8 @@
 """The evaluation in evals/: its data, its arithmetic, and what it does without Ollama."""
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 import requests
@@ -212,3 +215,35 @@ def test_a_failed_abstention_check_is_reported(monkeypatch, capsys):
 
     assert run.main(["--answers"], session_factory=_FakeOllama) == 1
     assert "Abstention: not measured, unanswerable question 1 failed" in capsys.readouterr().out
+
+
+# -- what it reads ------------------------------------------------------------
+
+_WATCHED = """
+import sys
+touched = []
+sys.addaudithook(lambda event, args: event in ("open", "sqlite3.connect", "os.listdir", "os.scandir")
+                 and touched.append(str(args[0])))
+from evals import run
+del touched[:]
+code = run.main(["--stand-in"])
+print("TOUCHED", *touched, sep="\\n")
+sys.exit(code)
+"""
+
+
+def test_the_evaluation_reads_its_own_lectures_and_no_course(tmp_path):
+    """It asks nobody to sign in, so it must never open a library, not even one it is started in."""
+    for folder in (tmp_path, tmp_path / "courses" / "2"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "chunks.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "webapp.db").write_bytes(b"")
+
+    done = subprocess.run([sys.executable, "-c", _WATCHED], cwd=tmp_path, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120, env={**os.environ, "PYTHONPATH": str(run.HERE.parent),
+                                                              "PYTHONIOENCODING": "utf-8"})
+
+    assert done.returncode == 0, done.stderr
+    touched = done.stdout.split("TOUCHED\n")[1].splitlines()
+    data = [path for path in touched if path.endswith((".json", ".npy", ".db")) or str(tmp_path) in path]
+    assert {os.path.dirname(path) for path in data} == {str(run.HERE), str(run.HERE / "lectures")}

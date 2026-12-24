@@ -10,6 +10,18 @@ let csrf = "";        // the sign-in's security token; empty when accounts are o
 let user = null;
 let accounts = false;
 let courseId = null;
+let visit = 0;        // counts the times a course was put on show
+
+// Asked before a request: tells afterwards whether the page still shows the same course.
+// If not, the answer is about a course no longer on show, and is dropped.
+function sameVisit() {
+  const asked = visit;
+  return () => asked === visit;
+}
+
+// What the page offers follows the role; the server checks every request itself.
+const isAdministrator = () => user.role === "administrator";
+const isStaff = () => isAdministrator() || user.role === "teacher";
 
 // The lecture routes of the course on show.
 const base = () => "/api/courses/" + courseId;
@@ -93,8 +105,11 @@ function renderStatus(status) {
 }
 
 async function refresh() {
+  const current = sameVisit();
   try {
-    const running = renderStatus(await api(base() + "/status"));
+    const status = await api(base() + "/status");
+    if (!current()) { return; }
+    const running = renderStatus(status);
     if (running && polling === null) {
       polling = setInterval(refresh, POLL_MS);
     } else if (!running && polling !== null) {
@@ -103,7 +118,7 @@ async function refresh() {
     }
   } catch (e) {
     if (e.status === 401) { signedOut(); return; }
-    show("job-message", e.message, "error");
+    if (current()) { show("job-message", e.message, "error"); }
   }
 }
 
@@ -129,6 +144,7 @@ function sendFile(file) {
 async function upload() {
   const file = $("file").files[0];
   if (!file) { show("upload-message", "Choose a video file first.", "error"); return; }
+  const current = sameVisit();
   uploading = true;
   $("upload-button").disabled = true;
   $("upload-progress").value = 0;
@@ -136,10 +152,10 @@ async function upload() {
   show("upload-message", "Uploading " + file.name + "...");
   try {
     await sendFile(file);
-    show("upload-message", "Uploaded " + file.name + ".");
+    if (current()) { show("upload-message", "Uploaded " + file.name + "."); }
     $("file").value = "";
   } catch (e) {
-    show("upload-message", e.message, "error");
+    if (current()) { show("upload-message", e.message, "error"); }
   }
   uploading = false;
   $("upload-progress").hidden = true;
@@ -147,10 +163,11 @@ async function upload() {
 }
 
 async function process() {
+  const current = sameVisit();
   try {
     await api(base() + "/process", { method: "POST" });
   } catch (e) {
-    show("job-message", e.message, "error");
+    if (current()) { show("job-message", e.message, "error"); }
     return;
   }
   await refresh();
@@ -221,6 +238,7 @@ async function ask(event) {
   event.preventDefault();
   const question = $("question").value.trim();
   if (!question) { return; }
+  const current = sameVisit();
   $("ask-button").disabled = true;
   show("ask-message", "Thinking...");
   $("answer").hidden = true;
@@ -230,12 +248,14 @@ async function ask(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question }),
     });
+    if (!current()) { return; }
     const playable = new Set(reply.sources.filter((s) => s.video_url).map((s) => s.number));
     renderAnswer(reply.answer, playable);
     renderSources(reply.sources);
     $("answer").hidden = false;
     show("ask-message", reply.low_relevance ? "These passages may not be a close match." : "", "warning");
   } catch (e) {
+    if (!current()) { return; }
     show("ask-message", e.message, "error");
   }
   $("ask-button").disabled = false;
@@ -283,7 +303,10 @@ async function loadCourses(select) {
   const none = courses.length === 0;
   $("lectures").hidden = none;
   $("ask").hidden = none;
-  show("course-message", none ? "You are not enrolled in any course yet." : "");
+  $("language-label").hidden = none || !isStaff();
+  $("launch-button").hidden = none || !isStaff();
+  show("course-message", !none ? "" : isStaff() ? "No course is assigned to you yet: ask an administrator."
+    : "You are not enrolled in any course yet.");
   if (none) { courseId = null; return; }
   const wanted = select || Number(new URLSearchParams(location.search).get("course"));
   picker.value = String(courses.some((course) => course.id === wanted) ? wanted : courses[0].id);
@@ -292,6 +315,7 @@ async function loadCourses(select) {
 
 async function chooseCourse() {
   courseId = $("course").value;
+  visit += 1;
   const known = LANGUAGES.some(([code]) => code === courseLanguages[courseId]);
   const choices = known ? LANGUAGES : [...LANGUAGES, [courseLanguages[courseId], courseLanguages[courseId]]];
   $("language").replaceChildren(...choices.map(([code, name]) => option(code, name)));
@@ -301,12 +325,12 @@ async function chooseCourse() {
   $("answer").hidden = true;
   $("player").hidden = true;
   $("video").removeAttribute("src");
-  show("ask-message", "");
-  show("upload-message", "");
+  for (const id of ["course-message", "ask-message", "upload-message", "people-message", "staff-message"]) { show(id, ""); }
   await Promise.all([refresh(), loadPeople()]);
 }
 
 async function setLanguage() {
+  const current = sameVisit(), id = courseId;
   try {
     const language = $("language").value;
     await api(base() + "/language", {
@@ -314,19 +338,23 @@ async function setLanguage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ language: language || null }),
     });
-    courseLanguages[courseId] = language;
+    courseLanguages[id] = language;
+    if (!current()) { return; }
     show("course-message", "Videos processed from now on are transcribed in this language; "
       + "ones already transcribed keep their transcript.");
   } catch (e) {
-    show("course-message", e.message, "error");
+    if (current()) { show("course-message", e.message, "error"); }
   }
 }
 
 async function showLaunchLink() {
+  const current = sameVisit();
   try {
     const link = await api(base() + "/launch-link?days=30");
+    if (!current()) { return; }
     show("course-message", "Paste this into Moodle as a URL resource (works for 30 days): " + link.url);
   } catch (e) {
+    if (!current()) { return; }
     show("course-message", e.message === "Not Found"
       ? "Moodle links are off: see docs/MOODLE.md." : e.message, "error");
   }
@@ -347,59 +375,136 @@ async function createCourse(event) {
   }
 }
 
-async function loadPeople() {
-  const visible = accounts && user.role === "instructor";
-  $("people").hidden = !visible;
-  if (!visible) { return; }
-  try {
-    const [enrolled, everyone] = await Promise.all([
-      api(base() + "/students"), api("/api/users")]);
-    const list = $("student-list");
-    list.replaceChildren();
-    for (const student of enrolled) {
-      const item = document.createElement("li");
-      item.textContent = student.username + " ";
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "Remove";
-      remove.addEventListener("click", () => changeEnrollment("DELETE", student.id));
-      item.appendChild(remove);
-      list.appendChild(item);
+const ROLES = ["student", "teacher", "administrator"];
+
+function send(method, path, body) {
+  return api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// One line per person, each with a Remove button that calls `remove(person)`.
+function peopleList(people, remove) {
+  return people.map((person) => {
+    const item = document.createElement("li");
+    item.textContent = person.username + " ";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Remove";
+    button.addEventListener("click", () => remove(person));
+    item.appendChild(button);
+    return item;
+  });
+}
+
+// The account that everyone with a course's Moodle links shares; it can be in that course only.
+const SHARED = "moodle-course-";
+const isShared = (person) => person.username.toLowerCase().startsWith(SHARED);
+const LINKS_END = " The Moodle links made so far for their courses stop working: make new ones for Moodle.";
+
+// Offers the people who have `role`, are not in the course already and may be.
+function offerOthers(everyone, role, inCourse, picker, button) {
+  const here = new Set(inCourse.map((person) => person.id));
+  const others = everyone.filter((person) => person.role === role && !here.has(person.id)
+    && (!isShared(person) || person.username.toLowerCase() === SHARED + courseId));
+  $(picker).replaceChildren(...others.map((person) => option(person.id, person.username)));
+  $(button).disabled = others.length === 0;
+}
+
+function accountLine(person) {
+  const item = document.createElement("li");
+  const label = document.createElement("label");
+  label.textContent = person.username + " ";
+  const role = document.createElement("select");
+  role.replaceChildren(...ROLES.map((name) => option(name, name)));
+  role.value = person.role;
+  role.disabled = person.id === user.id || isShared(person);
+  role.addEventListener("change", () => {
+    if (!confirm("Change the role of " + person.username + " to " + role.value + "? This takes them out of their courses."
+      + (person.role === "teacher" ? LINKS_END : ""))) {
+      role.value = person.role;
+      return;
     }
-    const here = new Set(enrolled.map((student) => student.id));
-    const others = everyone.filter((person) => person.role === "student" && !here.has(person.id));
-    $("student-pick").replaceChildren(...others.map((person) => option(person.id, person.username)));
-    $("enroll-button").disabled = others.length === 0;
+    changeStaff(() => send("PUT", "/api/users/" + encodeURIComponent(person.id) + "/role", { role: role.value }),
+      person.username + " is now: " + role.value + ".");
+  });
+  label.appendChild(role);
+  item.appendChild(label);
+  return item;
+}
+
+async function loadPeople() {
+  $("people").hidden = !(accounts && isStaff());
+  $("staff").hidden = !(accounts && isAdministrator());
+  $("enroll-form").hidden = isAdministrator();    // an administrator picks from every student
+  if ($("people").hidden) { return; }
+  const current = sameVisit();
+  try {
+    const [enrolled, everyone, teachers] = await Promise.all([
+      api(base() + "/students"), api("/api/users"), isAdministrator() ? api(base() + "/teachers") : []]);
+    if (!current()) { return; }
+    $("student-list").replaceChildren(...peopleList(enrolled, (person) => changeEnrollment("DELETE", person.id)));
+    offerOthers(everyone, "student", enrolled, "student-pick", "enroll-button");
+    if (!isAdministrator()) { return; }
+    $("teacher-list").replaceChildren(...peopleList(teachers, (person) => {
+      if (confirm("Remove " + person.username + " from this course?" + LINKS_END)) { changeTeacher("DELETE", person.id); }
+    }));
+    offerOthers(everyone, "teacher", teachers, "teacher-pick", "assign-button");
+    $("account-list").replaceChildren(...everyone.map(accountLine));
   } catch (e) {
-    show("people-message", e.message, "error");
+    if (current()) { show("people-message", e.message, "error"); }
   }
 }
 
 async function changeEnrollment(method, studentId) {
+  const current = sameVisit();
   try {
     await api(base() + "/students/" + encodeURIComponent(studentId), { method });
-    show("people-message", "");
+    if (current()) { show("people-message", ""); }
   } catch (e) {
-    show("people-message", e.message, "error");
+    if (current()) { show("people-message", e.message, "error"); }
   }
   await loadPeople();
 }
 
-async function createStudent(event) {
+async function enrollByName(event) {
   event.preventDefault();
+  const current = sameVisit();
   try {
-    await api("/api/users", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: $("user-name").value, password: $("user-password").value, role: "student" }),
-    });
+    await send("POST", base() + "/students", { username: $("enroll-name").value });
+    if (current()) {
+      $("enroll-name").value = "";
+      show("people-message", "");
+    }
+  } catch (e) {
+    if (current()) { show("people-message", e.message, "error"); }
+  }
+  await loadPeople();
+}
+
+// Runs one change an administrator made, says how it went and shows the lists as they now are.
+async function changeStaff(change, done) {
+  const current = sameVisit();
+  try {
+    await change();
+    if (current()) { show("staff-message", done); }
+  } catch (e) {
+    if (current()) { show("staff-message", e.message, "error"); }
+  }
+  await loadPeople();
+}
+
+function changeTeacher(method, teacherId) {
+  return changeStaff(() => api(base() + "/teachers/" + encodeURIComponent(teacherId), { method }), "");
+}
+
+function createAccount(event) {
+  event.preventDefault();
+  const role = $("user-role").value;
+  return changeStaff(async () => {
+    await send("POST", "/api/users", { username: $("user-name").value, password: $("user-password").value, role });
     $("user-name").value = "";
     $("user-password").value = "";
-    show("people-message", "Student created: now enroll them in this course.");
-    await loadPeople();
-  } catch (e) {
-    show("people-message", e.message, "error");
-  }
+  }, role === "administrator" ? "Administrator created."
+    : "Account created: now add the " + role + " to their courses.");
 }
 
 async function start() {
@@ -414,15 +519,13 @@ async function start() {
     return;
   }
   if (!user) { $("login-section").hidden = false; return; }
-  const instructor = user.role === "instructor";
   $("app").hidden = false;
   $("who").textContent = accounts ? user.username + " (" + user.role + ")" : "";
   $("logout-button").hidden = !accounts;
-  $("course-form").hidden = !instructor;
-  $("language-label").hidden = !instructor;
-  $("launch-button").hidden = !instructor;
-  $("upload-tools").hidden = !instructor;
-  $("process-button").hidden = !instructor;
+  $("course-form").hidden = !isAdministrator();
+  $("upload-tools").hidden = !isStaff();
+  $("process-button").hidden = !isStaff();
+  $("user-role").replaceChildren(...ROLES.map((name) => option(name, name)));
   try {
     await loadCourses();
   } catch (e) {
@@ -439,7 +542,11 @@ $("launch-button").addEventListener("click", showLaunchLink);
 $("enroll-button").addEventListener("click", () => {
   if ($("student-pick").value) { changeEnrollment("PUT", $("student-pick").value); }
 });
-$("user-form").addEventListener("submit", createStudent);
+$("enroll-form").addEventListener("submit", enrollByName);
+$("assign-button").addEventListener("click", () => {
+  if ($("teacher-pick").value) { changeTeacher("PUT", $("teacher-pick").value); }
+});
+$("user-form").addEventListener("submit", createAccount);
 $("upload-button").addEventListener("click", upload);
 $("process-button").addEventListener("click", process);
 $("ask-form").addEventListener("submit", ask);

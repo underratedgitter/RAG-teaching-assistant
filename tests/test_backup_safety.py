@@ -653,7 +653,7 @@ def test_a_huge_record_of_a_video_is_not_loaded(library, tmp_path, new, run, mon
 def test_the_space_for_every_copy_of_the_database_is_counted(tmp_path, new, run, monkeypatch):  # noqa: F811
     library = tmp_path / "lib"  # noqa: F811
     library.mkdir()
-    store.Store(library / store.DB_NAME).create_user("teacher", "hash", "instructor")
+    store.Store(library / store.DB_NAME).create_user("teacher", "hash", "administrator")
     with closing(sqlite3.connect(library / store.DB_NAME)) as db, db:
         db.execute("CREATE TABLE big (data BLOB)")
         db.execute("INSERT INTO big VALUES (zeroblob(4000000))")
