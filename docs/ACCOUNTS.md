@@ -34,6 +34,34 @@ A course can have several teachers and a teacher several courses. A new teacher 
 - **The number of a deleted account is never used again**, so nothing meant for one person can reach the next.
 - While a course waits for processing, its page says how many runs are ahead of it. That number counts all courses.
 
+## Import a class
+
+Sign in as an administrator. Under **Import a class**, download the [example CSV](../rag_assistant/web_static/class-example.csv).
+Replace its sample rows with one username and one existing course title per row.
+
+```csv
+username,course
+student.one,Algebra
+student.one,"Biology, group A"
+student.two,Algebra
+```
+
+Save as CSV UTF-8 with commas or semicolons. The limit is 1 MiB and 1,000 lines after the header, including blank lines and line breaks inside quotes. Extra named columns are ignored. Leave passwords and personal details out of the file.
+
+1. Choose the file and select **Check the file**. Review the counts and row numbers. The header is row 1. Nothing changes during this check.
+2. Correct all problems and check again. Usernames are case-insensitive, start with a letter or digit and contain 3–64 ASCII letters, digits, dots, underscores or dashes. Staff and shared Moodle accounts cannot be imported. Course titles ignore case and extra spaces. If several courses match, enroll those students individually on the page. A student may appear in several courses, once per course.
+3. Select **Import** and keep the page open. The app checks again and applies the whole class together. It leaves existing names, passwords, roles and enrollments alone. Repeating the import adds nothing.
+4. Save **first-passwords.csv** if there are new accounts. Give each student only their own password privately, then delete the file and close the page. Students must choose a different password at first sign-in before opening a course. The app stores only hashes. If the connection breaks, check the class again. A completed import cannot reissue passwords.
+
+### From the command line
+
+Run these against the same library as the server. Each prompts for the administrator password. The first previews the file. The second imports it and writes first passwords to a new file in a private folder of your choice. It refuses to overwrite files and creates no file if no accounts are new.
+
+```bash
+python webapp.py import-class class.csv --admin boss
+python webapp.py import-class class.csv --admin boss --passwords first-passwords.csv
+```
+
 ## Through the API
 
 All under `/api`, with the session cookie and, except for GET, the `X-CSRF-Token` header:
@@ -41,6 +69,8 @@ All under `/api`, with the session cookie and, except for GET, the `X-CSRF-Token
 | Request | For | Body |
 |---|---|---|
 | `GET /users` | administrators; teachers get their own students | |
+| `POST /users/import/preview` | administrators | raw CSV bytes |
+| `POST /users/import` | administrators | raw CSV bytes, returns the summary and sensitive `passwords_csv` once |
 | `POST /users` | administrators | `{"username", "password", "role"}` |
 | `PUT /users/<id>/role` | administrators | `{"role"}` |
 | `DELETE /users/<id>` | administrators | |

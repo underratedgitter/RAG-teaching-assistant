@@ -18,7 +18,10 @@ them on:
   exist.
 - Accounts are never created by visitors, nor by teachers: the first
   administrator comes from `python webapp.py create-user`, the rest from
-  administrators. A teacher enrolls existing students (see _enroll_by_name).
+  administrators, one at a time or a class from a file (class_import.py). A
+  teacher enrolls existing students (see _enroll_by_name).
+- Whoever signs in with a one-time password can do nothing until they have
+  chosen their own.
 - The rules are read from the database on every request, so a change of role
   or of courses applies to sessions that are already open. A write checks them
   again in its own transaction, against `request.state.actor`: the user the
@@ -32,6 +35,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +62,7 @@ SESSION_COOKIE = "rag_session"
 CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD")
 NO_COURSE = "That course is not available."
+CHOOSE_PASSWORD = "Choose your own password first: reload the page."
 LOCAL_USER = {"id": None, "username": "", "role": "administrator"}
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
@@ -65,6 +70,7 @@ LOGIN_FAILURES = 5          # wrong passwords for one username ...
 LOGIN_WINDOW = 15 * 60      # ... within this many seconds lock it for the rest of the window
 _THROTTLE_KEYS = 10_000     # the most usernames remembered at once
 HASHES_AT_ONCE = 4          # password checks running at the same moment
+IMPORT_HASHES = 2           # ... and, besides those, first passwords being hashed for class files
 ENROLL_MISSES = 20          # usernames that are no student's, over all courses of one teacher ...
 ENROLL_TRIES = 200          # ... and usernames in all, since one that exists is told too ...
 ENROLL_WINDOW = 60 * 60     # ... within this many seconds, then no more until the oldest is that old
@@ -220,24 +226,30 @@ class Access:
         self._logged = _Throttle(limit=1, window=ENROLL_WINDOW)
         # One scrypt check holds 32 MiB; a spray of logins must not hold one per worker thread.
         self._hashing = threading.BoundedSemaphore(HASHES_AT_ONCE)
+        self._importing = threading.BoundedSemaphore(IMPORT_HASHES)     # its own, so signing in never waits for it
         # Checked against when the username is unknown, so a miss costs as much as a hit.
         self._decoy = passwords.hash_password(secrets.token_urlsafe(16), scrypt_n)
 
     # the rules
 
-    def _session(self, request):
-        """(user, session token, CSRF token) of this request; HTTPException if not allowed."""
+    def _session(self, request, one_time=False):
+        """(user, session token, CSRF token) of this request; HTTPException if not allowed.
+
+        A one-time password is not enough, except where `one_time` says so.
+        """
         if not self.enabled:
             return LOCAL_USER, "", ""
         token = request.cookies.get(SESSION_COOKIE, "")
         found = self.store.session(token) if token else None
         if found is None:
             raise HTTPException(401, "Sign in first.")
-        user, csrf = found
+        user, csrf, has_one_time = found
         if request.method not in SAFE_METHODS:
             sent = request.headers.get(CSRF_HEADER, "")
             if not secrets.compare_digest(sent.encode("utf-8"), csrf.encode("utf-8")):
                 raise HTTPException(403, "The security token is missing or wrong: reload the page.")
+        if has_one_time and not one_time:
+            raise HTTPException(403, CHOOSE_PASSWORD)
         return user, token, csrf
 
     def _verify(self, password, stored):
@@ -248,6 +260,10 @@ class Access:
         """Whoever is signed in, kept as `request.state.actor` for the write that may follow."""
         request.state.actor = self._session(request)[0]
         return request.state.actor
+
+    def signed_in(self, request: Request):
+        """The same with a one-time password too: the rule for choosing another."""
+        request.state.actor = self._session(request, one_time=True)[0]
 
     def administrator(self, request: Request):
         user = self.user(request)
@@ -305,7 +321,7 @@ class Access:
             router.add_api_route("/login", self._login, methods=["POST"])
             router.add_api_route("/logout", self._logout, methods=["POST"])
             router.add_api_route("/me/password", self._change_password, methods=["POST"],
-                                 dependencies=[Depends(self.user)])
+                                 dependencies=[Depends(self.signed_in)])
             router.add_api_route("/users", self._users, methods=["GET"],
                                  dependencies=[Depends(self.staff)])
             router.add_api_route("/users", self._create_user, methods=["POST"], status_code=201,
@@ -339,6 +355,16 @@ class Access:
         except UserExists:
             raise ValueError("That username is taken.") from None
 
+    def first_passwords(self, usernames: tuple[str, ...]) -> dict[str, tuple[str, str]]:
+        """{username: (one-time password, its hash)}; slow, as every hash is meant to be."""
+        def make(_: str) -> tuple[str, str]:
+            password = passwords.new_one_time()
+            with self._importing:
+                return password, passwords.hash_password(password, self._scrypt_n, one_time=True)
+
+        with ThreadPoolExecutor(IMPORT_HASHES) as pool:
+            return dict(zip(usernames, pool.map(make, usernames), strict=True))
+
     def _me(self, request: Request):
         if not self.enabled:
             return {"accounts": False, "user": LOCAL_USER, "csrf_token": ""}
@@ -346,7 +372,7 @@ class Access:
         found = self.store.session(token) if token else None
         if found is None:
             return {"accounts": True, "user": None, "csrf_token": ""}
-        return {"accounts": True, "user": found[0], "csrf_token": found[1]}
+        return {"accounts": True, "user": found[0], "csrf_token": found[1], "choose_password": found[2]}
 
     def _login(self, body: Credentials, response: Response):
         wait = self._throttle.wait(body.username)
@@ -369,13 +395,13 @@ class Access:
         return {"user": found[0], "csrf_token": csrf}
 
     def _logout(self, request: Request, response: Response):
-        _, token, _ = self._session(request)
+        _, token, _ = self._session(request, one_time=True)
         self.store.close_session(token)
         response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
         return {}
 
     def _change_password(self, body: PasswordChange, request: Request):
-        user, token, _ = self._session(request)
+        user, token, _ = self._session(request, one_time=True)
         checked = self.store.credentials(user["username"])
         if checked is None or checked[0] != user:
             raise AccessChanged
@@ -385,6 +411,8 @@ class Access:
             passwords.check_strength(body.new)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+        if passwords.is_one_time(checked[1]) and body.new == body.current:
+            raise HTTPException(422, "Choose a password other than the one you were given.")
         self.store.set_password(checked, passwords.hash_password(body.new, self._scrypt_n), keep_token=token)
         return {}
 

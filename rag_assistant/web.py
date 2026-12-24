@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import answer, passwords, vectorstore
 from .access import Access, access_changed, create_user_command
+from .class_import import ClassImport, import_class_command
 from .config import VECTOR_STORE
 from .jobs import JobRunner
 from .launch import LaunchSettings
@@ -383,6 +384,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     app.include_router(lectures, prefix="/api")
     app.include_router(lectures, prefix="/api/courses/{course_id:int}")
     app.include_router(access.router(), prefix="/api")
+    if accounts:
+        app.include_router(ClassImport(access).router(), prefix="/api")
     if launch:
         app.include_router(launch.build(access).router(), prefix="/api")
     return app
@@ -505,8 +508,8 @@ def launch_link_command(argv, root):
 def main(argv=None):
     """Serve the library on the loopback address; the script entry point.
 
-    `create-user` instead adds an account (see access.py). Accounts are
-    switched on with RAG_ACCOUNTS=1. `migrate-index` copies each index into
+    `create-user` instead adds an account (see access.py), `import-class` a
+    class (see class_import.py). Accounts are switched on with RAG_ACCOUNTS=1. `migrate-index` copies each index into
     a vector store (see vectorstore.py), which VECTOR_STORE=sqlite then uses.
     """
     try:
@@ -523,6 +526,8 @@ def _run(argv):
     host = os.environ.get("RAG_WEB_HOST", HOST)
     if argv[:1] == ["create-user"]:
         sys.exit(create_user_command(argv[1:], root))
+    if argv[:1] == ["import-class"]:
+        sys.exit(import_class_command(argv[1:], root))
     if argv[:1] == ["migrate-index"]:
         sys.exit(migrate_index_command(root))
     if argv[:1] == ["launch-link"]:

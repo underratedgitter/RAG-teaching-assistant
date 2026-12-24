@@ -45,7 +45,9 @@ async function api(path, options) {
 function signedOut() {
   clearInterval(polling);
   polling = null;
+  clearPasswords();
   $("app").hidden = true;
+  $("password-section").hidden = true;
   $("login-section").hidden = false;
 }
 
@@ -272,6 +274,20 @@ async function login(event) {
     location.reload();
   } catch (e) {
     show("login-message", e.message, "error");
+  }
+}
+
+async function choosePassword(event) {
+  event.preventDefault();
+  if ($("password-new").value !== $("password-again").value) {
+    show("password-message", "The two new passwords are not the same.", "error");
+    return;
+  }
+  try {
+    await send("POST", "/api/me/password", { current: $("password-current").value, new: $("password-new").value });
+    location.reload();
+  } catch (e) {
+    show("password-message", e.message, "error");
   }
 }
 
@@ -507,12 +523,114 @@ function createAccount(event) {
     : "Account created: now add the " + role + " to their courses.");
 }
 
+// A class from a file. It is checked first, and what was checked is what is imported,
+// even if the file is changed in between.
+const CLASS_FILE_LIMIT = 1048576;   // the server's own limit
+let classFile = null;
+let classChecks = 0;                // counts the checks, so a late answer about another file is dropped
+
+const count = (number, noun) => number + " " + noun + (number === 1 ? "" : "s");
+
+function forgetClassFile() {
+  classFile = null;
+  classChecks += 1;
+  $("class-import").disabled = true;
+  $("class-problems").replaceChildren();
+  show("class-message", "");
+}
+
+function sendClass(path, bytes) {
+  return api(path, { method: "POST", headers: { "Content-Type": "text/csv" }, body: bytes });
+}
+
+function renderPlan(plan) {
+  $("class-problems").replaceChildren(...plan.problems.map((found) => {
+    const item = document.createElement("li");
+    item.textContent = "Row " + found.row + ": " + found.problem;
+    return item;
+  }));
+  const counts = count(plan.new_accounts, "new account") + ", "
+    + count(plan.existing_accounts, "existing account") + " to enroll, "
+    + count(plan.enrollments, "enrollment") + " in all"
+    + (plan.unchanged_rows ? ", " + count(plan.unchanged_rows, "row") + " already in place" : "") + "."
+    + (plan.ignored_columns.length ? " Columns not used: " + plan.ignored_columns.join(", ") + "." : "");
+  if (plan.problems.length) {
+    show("class-message", counts + " Nothing can be imported until these problems are corrected:", "error");
+  } else {
+    show("class-message", counts + (plan.enrollments ? " Nothing is changed yet." : " There is nothing to import."));
+  }
+}
+
+async function checkClass() {
+  forgetClassFile();
+  const check = classChecks;
+  const file = $("class-file").files[0];
+  if (!file) { show("class-message", "Choose a CSV file first.", "error"); return; }
+  if (file.size > CLASS_FILE_LIMIT) {
+    show("class-message", "The file is larger than " + CLASS_FILE_LIMIT / 1024 + " KB.", "error");
+    return;
+  }
+  show("class-message", "Checking " + file.name + "...");
+  try {
+    const bytes = await file.arrayBuffer();
+    const plan = await sendClass("/api/users/import/preview", bytes);
+    if (check !== classChecks) { return; }
+    renderPlan(plan);
+    if (!plan.problems.length && plan.enrollments) {
+      classFile = bytes;
+      $("class-import").disabled = false;
+    }
+  } catch (e) {
+    if (check === classChecks) { show("class-message", e.message, "error"); }
+  }
+}
+
+// The only time the passwords can be seen: saved at once, and the link stays in case the browser did not.
+function clearPasswords() {
+  const link = $("class-passwords");
+  if (link.href) { URL.revokeObjectURL(link.href); }
+  link.removeAttribute("href");
+  link.hidden = true;
+}
+
+function offerPasswords(text) {
+  const link = $("class-passwords");
+  link.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  link.hidden = false;
+  link.click();
+}
+
+async function importClass() {
+  const bytes = classFile;
+  clearPasswords();
+  const controls = ["class-file", "class-check", "class-import"].map($);
+  forgetClassFile();
+  controls.forEach((control) => { control.disabled = true; });
+  show("class-message", "Importing... This can take a few minutes for a large class: keep this page open.");
+  try {
+    const done = await sendClass("/api/users/import", bytes);
+    if (done.passwords_csv) { offerPasswords(done.passwords_csv); }
+    show("class-message", "Imported: " + count(done.new_accounts, "new account") + ", "
+      + count(done.enrollments, "enrollment") + "." + (done.passwords_csv
+      ? " The first passwords are in first-passwords.csv. They cannot be shown again: hand them out, then delete the file."
+      : ""));
+  } catch (e) {
+    // Without an answer from the server itself, nobody knows here whether it was done.
+    show("class-message", e.status && e.status < 500 ? e.message
+      : "The import was interrupted: check the file again to see whether the class was imported.", "error");
+  }
+  $("class-file").disabled = false;
+  $("class-check").disabled = false;
+  await loadPeople();
+}
+
 async function start() {
   try {
     const me = await api("/api/me");
     accounts = me.accounts;
     csrf = me.csrf_token;
     user = me.user;
+    if (me.choose_password) { $("password-section").hidden = false; return; }
   } catch (e) {
     show("login-message", e.message, "error");
     $("login-section").hidden = false;
@@ -535,6 +653,8 @@ async function start() {
 
 $("login-form").addEventListener("submit", login);
 $("logout-button").addEventListener("click", logout);
+$("password-form").addEventListener("submit", choosePassword);
+$("password-logout").addEventListener("click", logout);
 $("course").addEventListener("change", chooseCourse);
 $("course-form").addEventListener("submit", createCourse);
 $("language").addEventListener("change", setLanguage);
@@ -547,6 +667,9 @@ $("assign-button").addEventListener("click", () => {
   if ($("teacher-pick").value) { changeTeacher("PUT", $("teacher-pick").value); }
 });
 $("user-form").addEventListener("submit", createAccount);
+$("class-file").addEventListener("change", forgetClassFile);
+$("class-check").addEventListener("click", checkClass);
+$("class-import").addEventListener("click", importClass);
 $("upload-button").addEventListener("click", upload);
 $("process-button").addEventListener("click", process);
 $("ask-form").addEventListener("submit", ask);
