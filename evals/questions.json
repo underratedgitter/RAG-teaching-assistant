@@ -46,5 +46,17 @@
 {"question":"What happens to half finished payments when the server loses electricity?","kind":"paraphrase","lecture":"3","start":306.8,"end":323.2,"evidence":"After a crash the system reads the log, it repeats the changes that were committed but had not reached the tables, that is the redo phase, and it rolls back the ones that never finished, and that is the undo phase."},
 {"question":"Two sessions are stuck waiting on each other, how is that resolved?","kind":"paraphrase","lecture":"3","start":429.2,"end":439.2,"evidence":"The database notices the cycle, picks one of them as the victim and aborts it, and your program has to be ready to try again."},
 {"question":"What goes wrong if a colleague never closes their session before the holidays?","kind":"paraphrase","lecture":"3","start":481.2,"end":490.8,"evidence":"If somebody leaves a transaction open over the weekend, nothing newer can be removed, and the table swells up, and we call that bloat."},
-{"question":"Which protection level do I get by default in Postgres and MySQL?","kind":"paraphrase","lecture":"3","start":391.2,"end":398,"evidence":"Postgres gives you read committed unless you ask for something else, whereas MySQL starts at repeatable read."}
+{"question":"Which protection level do I get by default in Postgres and MySQL?","kind":"paraphrase","lecture":"3","start":391.2,"end":398,"evidence":"Postgres gives you read committed unless you ask for something else, whereas MySQL starts at repeatable read."},
+{"question":"How does an inverted page table work?","kind":"unanswerable"},
+{"question":"How does the buddy allocator hand out kernel memory?","kind":"unanswerable"},
+{"question":"What does the Meltdown vulnerability exploit?","kind":"unanswerable"},
+{"question":"How does the Adam optimizer adapt its step size?","kind":"unanswerable"},
+{"question":"What does the kernel trick do in a support vector machine?","kind":"unanswerable"},
+{"question":"How does logistic regression turn its output into a probability?","kind":"unanswerable"},
+{"question":"How does Raft elect a leader?","kind":"unanswerable"},
+{"question":"What does third normal form forbid?","kind":"unanswerable"},
+{"question":"When does a Bloom filter give a false positive?","kind":"unanswerable"},
+{"question":"What share of the final grade is the homework worth?","kind":"unanswerable"},
+{"question":"What do mitochondria do in a cell?","kind":"unanswerable"},
+{"question":"When did the French Revolution begin?","kind":"unanswerable"}
 ]
