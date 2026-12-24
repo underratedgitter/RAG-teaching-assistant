@@ -25,12 +25,12 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import answer, passwords, vectorstore
-from .access import Access, create_user_command
+from .access import Access, access_changed, create_user_command
 from .config import VECTOR_STORE
 from .jobs import JobRunner
 from .launch import LaunchSettings
 from .media import VIDEO_EXTENSIONS, is_video
-from .store import DB_NAME, DEFAULT_COURSE, Store
+from .store import DB_NAME, DEFAULT_COURSE, AccessChanged, NewerDatabase, Store
 
 HOST = "127.0.0.1"
 STATIC_DIR = Path(__file__).parent / "web_static"
@@ -156,14 +156,14 @@ class Library:
         with self._lock:
             self._uploading.discard(_name_key(name))
 
-    def start_processing(self):
-        """Queue processing; "busy", "empty" or "queued"."""
+    def start_processing(self, by=None):
+        """Queue processing for `by`; "busy", "empty" or "queued"."""
         with self._lock:
             if self._uploading:
                 return "busy"
             if not self.video_files():
                 return "empty"
-            return "queued" if self.jobs.submit(self.course_id) else "busy"
+            return "queued" if self.jobs.submit(self.course_id, by) else "busy"
 
     def job_snapshot(self):
         return self.jobs.snapshot(self.course_id)
@@ -268,6 +268,7 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
     app = FastAPI(title="RAG Teaching Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.library = libraries.get(DEFAULT_COURSE)
     app.state.access = access
+    app.add_exception_handler(AccessChanged, access_changed)
     jobs.resume()
 
     @app.middleware("http")
@@ -310,6 +311,11 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
             "max_upload_bytes": lib.max_upload_bytes,
         }
 
+    def keep(partial, dest, by, course_id):
+        """Give an upload its name while nobody can take `by` off the course."""
+        with store.writing(by, course_id):
+            os.replace(partial, dest)
+
     @lectures.post("/videos", status_code=201)
     async def upload(request: Request, name: str, lib: Library = Depends(access.writer)):
         name = check_video_name(name)
@@ -323,7 +329,9 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         partial = lib.videos / f".{name}.partial"
         try:
             size = await _receive(request, partial, lib.max_upload_bytes, Path(name).suffix.lower())
-            os.replace(partial, dest)
+            # A large upload takes long enough for its sender to be taken off the course.
+            await run_in_threadpool(access.writer, request)
+            await run_in_threadpool(keep, partial, dest, request.state.actor, lib.course_id)
         except OSError as e:
             raise HTTPException(500, f"The file could not be saved: {e.strerror or e}") from e
         finally:
@@ -332,8 +340,8 @@ def create_app(library, max_upload_bytes=2048 * 1024 * 1024, session_factory=ans
         return {"name": name, "size": size}
 
     @lectures.post("/process", status_code=202)
-    def process(lib: Library = Depends(access.writer)):
-        result = lib.start_processing()
+    def process(request: Request, lib: Library = Depends(access.writer)):
+        result = lib.start_processing(request.state.actor)
         if result == "empty":
             raise HTTPException(409, "Upload a video first.")
         if result == "busy":
@@ -501,7 +509,14 @@ def main(argv=None):
     switched on with RAG_ACCOUNTS=1. `migrate-index` copies each index into
     a vector store (see vectorstore.py), which VECTOR_STORE=sqlite then uses.
     """
-    argv = sys.argv[1:] if argv is None else argv
+    try:
+        _run(sys.argv[1:] if argv is None else argv)
+    except NewerDatabase as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _run(argv):
     root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
     # Only the container sets this: it must listen on all its interfaces for the
     # published port to reach it, and compose publishes that port on 127.0.0.1.
@@ -523,9 +538,9 @@ def main(argv=None):
               "whole number of megabytes, 1 or more, RAG_ACCOUNTS 0 or 1, and RAG_WEB_HOST an "
               "address to listen on.", file=sys.stderr)
         sys.exit(1)
-    if accounts and not Store(Path(root) / DB_NAME).has_instructor():
-        print("[ERROR] RAG_ACCOUNTS=1 but there is no instructor to sign in as. Create one with:\n"
-              "  python webapp.py create-user NAME --role instructor", file=sys.stderr)
+    if accounts and not Store(Path(root) / DB_NAME).has_administrator():
+        print("[ERROR] RAG_ACCOUNTS=1 but there is no administrator to sign in as. Create one with:\n"
+              "  python webapp.py create-user NAME --role administrator", file=sys.stderr)
         sys.exit(1)
     try:
         launch = launch_settings_from_environment(port)
