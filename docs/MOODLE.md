@@ -47,6 +47,7 @@ Set `RAG_EMBED_ORIGINS`, make the link with `--embed` (or tick it through the AP
 - One course, all links so far: delete the `moodle-course-<id>` account as an administrator, with `DELETE /api/users/<id>`. The links are refused and open visits end at once. Then make a new link for Moodle; the first visit makes the account again. The same happens by itself when a teacher is removed from the course, gets another role or is deleted.
 - One course, for good: remove `moodle-course-<id>` from that course's students. Visitors stop reading at once, the links made so far are refused, and new ones open nothing until you add the account to the course again (the old links stay refused).
 - All links: change `RAG_LAUNCH_SECRET` and restart, without listing the old one in `RAG_LAUNCH_OLD_SECRETS`.
+- [Restoring a backup](BACKUP.md) ends every link made before it, because course numbers can be given out again. Make new links and replace the old ones in Moodle.
 - An administrator who leaves: their links are not ended by removing them, because they could make links for every course. Change the secret, or end the links course by course as above.
 - Sessions already open: they end as said above, or by themselves after 8 hours; changing the secret does not end them. An answer or a part of a video already being sent is finished.
 

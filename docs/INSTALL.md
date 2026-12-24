@@ -43,11 +43,19 @@ Three named volumes, which survive `docker compose down` and rebuilds:
 
 Compose prefixes the project name, so the full names are `rag-teaching-assistant_library` and so on (`docker volume ls`).
 
-```bash
-# back up the library into ./library.tgz
-docker run --rm -v rag-teaching-assistant_library:/data -v "$PWD":/backup alpine \
-  tar czf /backup/library.tgz -C /data .
+To back up the library, with the app stopped (choose a new name in the third line, because `docker cp` overwrites):
 
+```bash
+docker compose stop app
+docker compose run -T --no-deps --name rag-backup app python webapp.py backup /tmp/library.tar
+docker cp rag-backup:/tmp/library.tar ./library-2026-01-31.tar
+docker rm rag-backup
+docker compose start app
+```
+
+The file holds names and password hashes and is not encrypted, so keep it where only you can read it. [BACKUP.md](BACKUP.md) says what is in it, which settings to keep separately, and how to [restore it](BACKUP.md#with-docker).
+
+```bash
 docker compose down        # stop, keep the data
 docker compose down -v     # stop and DELETE the library, the Whisper weights and the models
 ```

@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import answer, passwords, vectorstore
+from . import answer, backup, passwords, vectorstore
 from .access import Access, access_changed, create_user_command
 from .class_import import ClassImport, import_class_command
 from .config import VECTOR_STORE
@@ -511,16 +511,21 @@ def main(argv=None):
     `create-user` instead adds an account (see access.py), `import-class` a
     class (see class_import.py). Accounts are switched on with RAG_ACCOUNTS=1. `migrate-index` copies each index into
     a vector store (see vectorstore.py), which VECTOR_STORE=sqlite then uses.
+    `backup` and `restore` copy the library to a file and back (see backup.py).
     """
+    argv = sys.argv[1:] if argv is None else argv
+    root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
+    if argv[:1] in (["backup"], ["restore"]):
+        sys.exit(backup.command(argv, root))
     try:
-        _run(sys.argv[1:] if argv is None else argv)
-    except NewerDatabase as e:
+        with backup.library_in_use(root):
+            _run(argv, root)
+    except (backup.BackupError, NewerDatabase) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
 
 
-def _run(argv):
-    root = os.environ.get("RAG_LIBRARY", str(SCRIPT_DIR))
+def _run(argv, root):
     # Only the container sets this: it must listen on all its interfaces for the
     # published port to reach it, and compose publishes that port on 127.0.0.1.
     host = os.environ.get("RAG_WEB_HOST", HOST)

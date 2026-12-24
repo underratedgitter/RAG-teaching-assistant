@@ -232,6 +232,11 @@ class Store:
             with db:    # commits on success, rolls back on an exception
                 yield db
 
+    def restored(self):
+        """0, or the number a restore gave this library: links made before it carry another."""
+        with self._db() as db:
+            return db.execute("PRAGMA application_id").fetchone()[0]
+
     @contextmanager
     def writing(self, by=None, course_id=None):
         """A transaction that holds the write lock from its start, so what it checks stays true until it ends.

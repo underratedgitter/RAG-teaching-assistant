@@ -32,6 +32,11 @@ jsons/
 /webapp.db
 /courses/
 
+# Backups, and what a restore leaves (docs/BACKUP.md)
+*.tar
+/.rag-*
+/library-before-restore-*/
+
 # IDE
 .vscode/
 .idea/

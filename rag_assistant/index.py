@@ -11,7 +11,6 @@ lecture. Nothing is pickled. `run()` returns the stage's exit code: 0 all ok,
 import hashlib
 import json
 import os
-import sys
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -29,6 +28,7 @@ from .config import (
 )
 from .context import add_context
 from .keywords import searchable
+from .library_lock import run_stage
 
 # Batches in flight at once. Ollama serialises work internally, so a few is
 # plenty — this is about not leaving the GPU idle between requests.
@@ -533,9 +533,4 @@ def run():
 
 def main():
     """The script entry point: run, and exit with the stage's code if it is not 0."""
-    # A console that cannot encode a file name must not take a stage down: print
-    # the name with escapes instead of raising UnicodeEncodeError mid-run.
-    sys.stdout.reconfigure(errors="backslashreplace")
-    code = run()
-    if code:
-        sys.exit(code)
+    run_stage(run)
