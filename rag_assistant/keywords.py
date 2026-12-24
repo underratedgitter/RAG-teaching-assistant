@@ -26,10 +26,16 @@ def words(text):
     return _WORD.findall(text.casefold())
 
 
+def context_of(chunk):
+    """A chunk record's context, or "": a table with context in only some rows holds NaN in the others."""
+    context = chunk.get("context")
+    return context if isinstance(context, str) else ""
+
+
 def searchable(chunk):
     """The text a chunk record is found by: its own, after its context if it has one (see context.py)."""
-    text = str(chunk.get("text", ""))
-    return f"{chunk['context']}\n{text}" if chunk.get("context") else text
+    text, context = str(chunk.get("text", "")), context_of(chunk)
+    return f"{context}\n{text}" if context else text
 
 
 class KeywordIndex:

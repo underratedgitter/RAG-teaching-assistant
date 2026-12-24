@@ -149,6 +149,8 @@ before anything runs (see [Startup checks](#startup-checks)):
 | `WHISPER_BEAM_SIZE` | `1` | whole number, 1-20 | raise to 5 for hard-to-hear audio |
 | `WHISPER_VAD` | `1` | `0`, `1` | `0` transcribes silence too |
 | `WHISPER_LANGUAGE` | `en` | `auto` or a lowercase language code (`en`, `de`, `fr`, ...) | spoken language; `auto` lets Whisper detect it per recording, which can misjudge a recording that opens with silence or music |
+| `WHISPER_CONDITION_ON_PREVIOUS_TEXT` | `0` | `0`, `1` | `1` gives Whisper the text of the previous 30-second window: more consistent wording, but a mistake or a repeated phrase can carry through the rest of the recording |
+| `WHISPER_INITIAL_PROMPT` | unset | any text | names and terms Whisper should expect; it only reaches the first 30-second window unless `WHISPER_CONDITION_ON_PREVIOUS_TEXT=1`. Lectures that already have a transcript keep it: to redo one, move its `.json` file out of `jsons/` and press Process videos |
 | `VECTOR_STORE` | `files` (`sqlite` in Docker) | `files`, `sqlite` | where search reads the index from; see The vector store below |
 | `WHISPER_CPU_THREADS` | all cores | whole number, 0-512 (`0` = all cores) | encoder threads on a CPU run |
 | `OLLAMA_URL` | `http://localhost:11434` | an `http://` or `https://` address | where Ollama listens |
@@ -180,8 +182,13 @@ Indexes made without it keep working.
 
 ### Reranking
 
-Off by default. A cross-encoder reads the question together with each of the best 24 chunks and puts the ones that
-answer it first, before the top `TOP_K` go to the answer model. To turn it on:
+Off by default. A cross-encoder reads the question together with each of the best 24 chunks (and its context, if it has
+one, cut to the room the question and the chunk leave) and puts the ones that answer it first, before the top `TOP_K` go
+to the answer model. A question too long to fit beside the longest of these chunks is cut too, to the same words for all
+of them so that their scores compare. It always gets room for its first 64 tokens, and is then cut back to the last whole
+character, so slightly fewer can be left. Only the reranker's copy is cut. If the model's tokenizer cannot be read, sizes
+are counted in bytes and that room is 256 bytes; a very long question can then still cost a chunk some of its end, if it
+is mostly punctuation or other text with a token for every byte or two. To turn it on:
 
 ```bash
 pip install -r requirements-rerank.txt
@@ -376,7 +383,8 @@ on 127.0.0.1.
 passage that answers each one is found: recall@1, @3 and @8 (the share of questions with an answering chunk in the first
 1, 3 or 8) and MRR@8 (the mean of 1/rank, 0 when it is not in the first 8). The lectures in `evals/lectures/` are
 **synthetic**: written for this purpose, not transcribed from real recordings, with timestamps computed from word
-counts. 27 questions name a term as the lecture does; 21 ask in other words.
+counts. 27 questions name a term as the lecture does; 21 ask in other words. Another 12 are unanswerable: most are close
+to a lecture's subject but not covered by it, two have nothing to do with any. They do not count towards these numbers.
 
 With Ollama running, embeddings come from `EMBED_MODEL`. Without it (or with `python -m evals --stand-in`) a stand-in
 that only matches shared words takes its place, so ranking changes can be compared on any machine. The stand-in's numbers
@@ -385,10 +393,20 @@ say nothing about a real embedding model. Measured with the stand-in, over 35 ch
 | Ranking | recall@1 | recall@3 | recall@8 | MRR@8 |
 |---|---|---|---|---|
 | cosine similarity | 0.354 | 0.583 | 0.833 | 0.498 |
-| with keyword search (what the app does) | 0.479 | 0.771 | 0.875 | 0.625 |
+| with keyword search (how the app ranks) | 0.479 | 0.771 | 0.875 | 0.625 |
+
+Recall@8 measures the ranking, not what the answer model gets to read. The app sends it the first `TOP_K` (8) chunks, but
+only the first `FALLBACK_K` (3) when no chunk clears `SIMILARITY_THRESHOLD`. So the report also gives "evidence sent": the
+share of questions whose answering passage is in the excerpts the app would really send, chosen by the app's own code.
+With the stand-in that is 0.792 (38 of 48 questions) against a recall@8 of 0.875 (42 of 48), because its similarities are
+low and 38 of the 48 questions get only 3 chunks.
+
+With Ollama's embeddings it also reports for how many unanswerable and answerable questions no chunk clears
+`SIMILARITY_THRESHOLD`, which is when the app tells the model that the lectures may not cover the question.
 
 `python -m evals --answers` also writes an answer to each question with `ANSWER_MODEL` and reports faithfulness: the
 share of an answer's claims that the retrieved passages support, as
 [Ragas](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/) defines it. A model does the
 judging (`--judge MODEL`, by default `ANSWER_MODEL`), and a small one judges poorly, so name a stronger one if you have
-it. No number is given here because none has been measured with a real model yet.
+it. The same judge measures abstention: the share of the unanswerable questions where the answer says that the lectures
+do not cover them. No numbers are given here because none have been measured with a real model yet.
