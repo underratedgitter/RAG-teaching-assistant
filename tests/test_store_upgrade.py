@@ -16,8 +16,8 @@ pytest.importorskip("httpx")
 from test_accounts import CHEAP, PASSWORD, Site  # noqa: E402
 from test_web import settings  # noqa: E402,F401
 
-from rag_assistant import passwords  # noqa: E402
-from rag_assistant.store import DB_NAME, Store, _digest  # noqa: E402
+from rag_assistant import passwords, web  # noqa: E402
+from rag_assistant.store import DB_NAME, NewerDatabase, Store, _digest  # noqa: E402
 
 # The tables exactly as the version before this change made them.
 OLD_SCHEMA = """
@@ -176,18 +176,144 @@ def test_whoever_waited_for_an_upgrade_does_not_repeat_it(library):
             ("instructor",), ("instructor",), ("student",)]
 
 
-def test_the_documented_way_back_can_be_followed_by_a_second_upgrade(library):
+def documented(heading):
+    """The commands of the first code block under a heading of docs/ACCOUNTS.md."""
+    guide = (Path(__file__).parent.parent / "docs" / "ACCOUNTS.md").read_text(encoding="utf-8")
+    return guide.split(f"{heading}\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+
+
+def test_the_documented_way_back_leaves_the_old_database_whole(library):
+    """The copy the guide asks for, put back as it says: valid, unchanged, and upgraded again later."""
+    old = dump(library)
+    subprocess.run(documented("## Upgrading from the version with instructors"), shell=True, cwd=library, check=True)
     store = Store(library / DB_NAME)
     store.set_role(5, "teacher")
     store.assign_teacher(4, 5)
-    guide = (Path(__file__).parent.parent / "docs" / "ACCOUNTS.md").read_text(encoding="utf-8")
-    command = guide.split('python -c "', 1)[1].split('"\n```', 1)[0]
 
-    subprocess.run([sys.executable, "-c", command], cwd=library, check=True)
+    subprocess.run(documented("### Going back to the older version"), shell=True, cwd=library, check=True)
 
+    assert dump(library) == old
     with closing(sqlite3.connect(library / DB_NAME)) as db:
-        assert db.execute("SELECT id, role FROM users ORDER BY id").fetchall() == [
-            (3, "instructor"), (5, "teacher"), (8, "student")]
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     again = Store(library / DB_NAME)
-    assert [user["role"] for user in again.users()] == ["teacher", "administrator", "student"]
-    assert [user["id"] for user in again.teachers(4)] == [5]
+    assert [user["role"] for user in again.users()] == ["administrator", "administrator", "student"]
+
+
+# ── a database from a newer version ─────────────────────────────────────────
+
+def test_a_database_from_a_newer_version_is_refused_unchanged(library):
+    Store(library / DB_NAME)
+    with closing(sqlite3.connect(library / DB_NAME)) as db, db:
+        db.execute("PRAGMA user_version = 2")
+    before = (library / DB_NAME).read_bytes()
+
+    with pytest.raises(NewerDatabase, match="newer version"):
+        Store(library / DB_NAME)
+
+    assert (library / DB_NAME).read_bytes() == before
+    assert [path.name for path in library.iterdir()] == [DB_NAME]
+
+
+def test_a_database_that_became_newer_while_waiting_for_it_is_refused(library):
+    outcome = []
+
+    def open_it():
+        try:
+            outcome.append(Store(library / DB_NAME))
+        except NewerDatabase as e:
+            outcome.append(e)
+
+    waiting = threading.Thread(target=open_it)
+    with closing(sqlite3.connect(library / DB_NAME, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        waiting.start()
+        time.sleep(1)       # it has seen the old version by now, and waits for the write lock
+        assert waiting.is_alive()
+        db.execute("PRAGMA user_version = 2")
+        db.execute("COMMIT")
+    before = dump(library)
+    waiting.join(timeout=30)
+
+    assert [type(each) for each in outcome] == [NewerDatabase]
+    assert dump(library) == before
+
+
+@pytest.mark.parametrize("command", [
+    [], ["create-user", "newcomer", "--role", "administrator"], ["launch-link", "1"]])
+@pytest.mark.parametrize("accounts", ["0", "1"])
+def test_every_command_says_that_the_database_is_newer(library, monkeypatch, capsys, command, accounts):
+    Store(library / DB_NAME)
+    with closing(sqlite3.connect(library / DB_NAME)) as db, db:
+        db.execute("PRAGMA user_version = 2")
+    before = dump(library)
+    for name, value in (("RAG_LIBRARY", str(library)), ("RAG_ACCOUNTS", accounts), ("RAG_LAUNCH_SECRET", "")):
+        monkeypatch.setenv(name, value)
+    if command[:1] == ["launch-link"]:
+        monkeypatch.setenv("RAG_LAUNCH_SECRET", "s" * 40)
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: pytest.fail("the app started"))
+
+    with pytest.raises(SystemExit) as stop:
+        web.main(command)
+
+    assert stop.value.code == 1
+    message = capsys.readouterr().err
+    assert message.startswith("[ERROR]") and "newer version" in message
+    assert dump(library) == before
+
+
+# ── shared accounts of Moodle links in the wrong course ─────────────────────
+
+@pytest.fixture
+def mixed_up(library):
+    """Hindi's shared account is in the default course too, and the default course's own was taken out."""
+    with closing(sqlite3.connect(library / DB_NAME)) as db, db:
+        db.executemany("INSERT INTO users VALUES (?, ?, 'launch-only', 'student')",
+                       [(9, "moodle-course-4"), (10, "Moodle-Course-1")])
+        db.executemany("INSERT INTO enrollments VALUES (?, ?)", [(4, 9), (1, 9)])
+        db.executemany("INSERT INTO sessions VALUES (?, ?, 'csrf', ?)", [
+            (_digest("visitor-4"), 9, time.time() + 600), (_digest("visitor-1"), 10, time.time() + 600)])
+    return library
+
+
+def test_a_shared_account_found_in_the_wrong_course_is_reported_and_blocked(mixed_up, tmp_path, caplog):
+    site = Site(mixed_up, tmp_path)
+
+    reports = [record.getMessage() for record in caplog.records]
+    assert len(reports) == 1 and "moodle-course-4" in reports[0] and "course 1 (Default course)" in reports[0]
+    visitor = site.client()
+    visitor.cookies.set("rag_session", "visitor-4")
+    assert visitor.get("/api/courses/1/status").status_code == 404
+    assert visitor.get("/api/courses/4/status").status_code == 200
+    assert [c["id"] for c in visitor.get("/api/courses").json()] == [4]
+    head = site.sign_in("head")
+    assert head.get("/api/courses/1/students").json() == []
+    # Nothing was deleted, and it is not reported each time.
+    with closing(sqlite3.connect(mixed_up / DB_NAME)) as db:
+        assert db.execute("SELECT course_id FROM enrollments WHERE user_id = 9 ORDER BY 1").fetchall() == [(1,), (4,)]
+    caplog.clear()
+    Store(mixed_up / DB_NAME)
+    assert caplog.records == []
+
+
+def test_an_administrator_can_clear_a_reported_enrollment(mixed_up, tmp_path):
+    head = Site(mixed_up, tmp_path).sign_in("head")
+
+    assert head.delete("/api/courses/1/students/9").status_code == 200
+
+    with closing(sqlite3.connect(mixed_up / DB_NAME)) as db:
+        assert db.execute("SELECT course_id FROM enrollments WHERE user_id = 9").fetchall() == [(4,)]
+        assert db.execute("SELECT DISTINCT link_epoch FROM courses").fetchall() == [(0,)]   # no link ended by it
+
+
+def test_a_database_with_nothing_wrong_gives_no_report(library, caplog):
+    Store(library / DB_NAME)
+
+    assert caplog.records == []
+
+
+def test_account_numbers_go_on_from_the_highest_after_the_upgrade(library):
+    store = Store(library / DB_NAME)
+    assert store.delete_user(8)
+
+    assert store.create_user("next", "hash", "student") == 9

@@ -6,6 +6,7 @@ Nobody but the boss may open the default course.
 """
 import asyncio
 import re
+import sqlite3
 import threading
 
 import pytest
@@ -431,3 +432,162 @@ def test_with_accounts_off_the_new_routes_do_not_exist(library, tmp_path, method
     reply = Site(library, tmp_path, accounts=False).client().request(method, path)
 
     assert (reply.status_code, reply.json()) == (404, {"detail": "Not Found"})
+
+
+# ── the shared accounts of Moodle links ─────────────────────────────────────
+
+def test_a_shared_account_is_never_enrolled_in_another_course(school, ann):
+    """By number too, by a teacher of both courses and by an administrator."""
+    school.assign(school.biology, "ann")
+    follow_link(school, school.algebra)
+    shared = next(u["id"] for u in school.boss.get("/api/users").json() if u["username"].startswith("moodle"))
+    students = f"/api/courses/{school.biology}/students"
+
+    for person in (ann, school.boss):
+        assert person.put(f"{students}/{shared}").status_code == 404
+        assert person.post(students, json={"username": f"Moodle-Course-{school.algebra}"}).status_code == 404
+
+    assert names(school.boss.get(students)) == ["sue"]
+
+
+# ── the same work for an unassigned course and a missing one ────────────────
+
+@pytest.fixture
+def statements(monkeypatch):
+    """What the app asks SQLite, connection by connection, with every number replaced by N."""
+    seen, connect = [], sqlite3.connect
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        seen.append("connect")
+        db.set_trace_callback(lambda sql: seen.append(re.sub(r"\d+", "N", sql)))
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    return seen
+
+
+def test_an_unassigned_course_costs_the_same_work_as_a_missing_one(school, ann, statements):
+    def work(course):
+        done = {}
+        for route in course_routes(school.app):
+            statements.clear()
+            answers(ann, [route], course, school.ids["sue"])
+            done[route] = list(statements)
+        return done
+
+    unassigned = work(school.biology)
+
+    assert unassigned == work(MISSING)
+    assert all(unassigned.values())
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+def test_an_unknown_student_costs_the_same_work_as_somebody_elses(school, ann, statements, method):
+    def work(person):
+        statements.clear()
+        assert ann.request(method, f"/api/courses/{school.algebra}/students/{person}").status_code == 404
+        return list(statements)
+
+    assert work(school.ids["sue"]) == work(MISSING) == work(school.ids["ben"])
+
+
+# ── guessing usernames ──────────────────────────────────────────────────────
+
+def test_a_teacher_cannot_go_on_guessing_usernames(school, ann, caplog):
+    school.assign(school.biology, "ann")
+    courses = [f"/api/courses/{course}/students" for course in (school.algebra, school.biology)]
+    for number in range(access.ENROLL_MISSES):
+        assert ann.post(courses[number % 2], json={"username": f"guess{number}"}).status_code == 404
+
+    refused = ann.post(courses[0], json={"username": "sue"})
+
+    assert refused.status_code == 429 and int(refused.headers["Retry-After"]) > 0
+    assert names(ann.get(courses[0])) == ["sam"]
+    assert ann.post(courses[1], json={"username": "guess"}).status_code == 429     # one budget for all courses
+    warnings = [record.getMessage() for record in caplog.records if "ann" in record.getMessage()]
+    assert len(warnings) == 1 and "guess" not in warnings[0].replace("guessing", "")
+    # another teacher and an administrator have not used theirs up
+    assert school.sign_in("ben").post(courses[1], json={"username": "sam"}).status_code == 200
+    assert school.boss.post(courses[0], json={"username": "sue"}).status_code == 200
+
+
+def test_enrolling_a_class_of_existing_students_is_not_guessing(library, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(access, "ENROLL_TRIES", 30)
+    school = School(library, tmp_path)
+    ann, students = school.sign_in("ann"), f"/api/courses/{school.algebra}/students"
+    for number in range(30):
+        school.user(f"pupil{number}", "student")
+        assert ann.post(students, json={"username": f"pupil{number}"}).status_code == 200
+
+    # Every name that exists is told too, so even these have an end, and are logged.
+    assert ann.post(students, json={"username": "sue"}).status_code == 429
+    assert any("ann" in record.getMessage() for record in caplog.records)
+
+
+# ── Moodle links end with the teacher ───────────────────────────────────────
+
+def link_to(person, course):
+    return person.get(f"/api/courses/{course}/launch-link").json()["url"]
+
+
+def visit(school, link):
+    visitor = school.client()
+    return visitor, visitor.get(link, follow_redirects=False).status_code
+
+
+@pytest.mark.parametrize("leave", ["unassigned", "another role", "deleted"])
+def test_a_removed_teacher_cannot_go_on_reading_through_a_link(school, ann, leave):
+    link, other = link_to(ann, school.algebra), link_to(school.boss, school.biology)
+    visitor, _ = visit(school, link)
+    assert visitor.get(f"/api/courses/{school.algebra}/status").status_code == 200
+
+    if leave == "unassigned":
+        school.unassign(school.algebra, "ann")
+    elif leave == "another role":
+        school.set_role("ann", "student")
+    else:
+        school.boss.delete(f"/api/users/{school.ids['ann']}")
+
+    assert visitor.get(f"/api/courses/{school.algebra}/status").status_code == 401
+    assert visit(school, link)[1] == 403
+    assert visit(school, other)[1] == 303                                   # another course's link goes on
+    visitor, code = visit(school, link_to(school.boss, school.algebra))     # and a new one works
+    assert code == 303 and course_ids(visitor) == [school.algebra]
+
+
+def test_removing_the_shared_account_ends_reading_and_the_links_at_once(school, ann):
+    link = link_to(ann, school.algebra)
+    visitor, _ = visit(school, link)
+    students = f"/api/courses/{school.algebra}/students"
+    name = f"moodle-course-{school.algebra}"
+    shared = next(person["id"] for person in ann.get(students).json() if person["username"] == name)
+
+    assert ann.delete(f"{students}/{shared}").status_code == 200
+
+    assert visitor.get(f"/api/courses/{school.algebra}/videos/1").status_code == 404
+    assert ann.post(students, json={"username": name}).status_code == 200
+    # Letting the account back in brings back neither the old links nor who had followed one.
+    assert visit(school, link)[1] == 403
+    assert visitor.get(f"/api/courses/{school.algebra}/videos/1").status_code == 401
+    assert visit(school, link_to(ann, school.algebra))[1] == 303
+
+
+def test_deleting_the_shared_account_ends_the_links_too(school):
+    link = link_to(school.boss, school.algebra)
+    visit(school, link)
+    shared = next(u["id"] for u in school.boss.get("/api/users").json() if u["username"].startswith("moodle"))
+
+    assert school.boss.delete(f"/api/users/{shared}").status_code == 200
+
+    assert visit(school, link)[1] == 403
+
+
+def test_giving_a_teacher_a_role_they_have_or_removing_a_student_keeps_the_links(school, ann):
+    link = link_to(ann, school.algebra)
+
+    school.set_role("ann", "teacher")
+    ann.delete(f"/api/courses/{school.algebra}/students/{school.ids['sam']}")
+    school.unassign(school.algebra, "ben")      # does not teach it
+
+    assert visit(school, link)[1] == 303

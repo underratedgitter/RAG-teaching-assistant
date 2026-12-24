@@ -20,9 +20,12 @@ them on:
   administrator comes from `python webapp.py create-user`, the rest from
   administrators. A teacher enrolls existing students (see _enroll_by_name).
 - The rules are read from the database on every request, so a change of role
-  or of courses applies to sessions that are already open.
+  or of courses applies to sessions that are already open. A write checks them
+  again in its own transaction, against `request.state.actor`: the user the
+  rule of the route let through.
 """
 import getpass
+import logging
 import re
 import secrets
 import sys
@@ -33,23 +36,28 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import passwords
 from .store import (
     DB_NAME,
     DEFAULT_COURSE,
+    LAUNCH_PREFIX,
     ROLES,
     SESSION_SECONDS,
+    AccessChanged,
     LastAdministrator,
+    SharedAccount,
     Store,
     UserExists,
+    is_shared,
 )
 
 SESSION_COOKIE = "rag_session"
 CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD")
-LAUNCH_PREFIX = "moodle-course-"      # accounts made by launch links (launch.py); not for people
+NO_COURSE = "That course is not available."
 LOCAL_USER = {"id": None, "username": "", "role": "administrator"}
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
@@ -57,6 +65,11 @@ LOGIN_FAILURES = 5          # wrong passwords for one username ...
 LOGIN_WINDOW = 15 * 60      # ... within this many seconds lock it for the rest of the window
 _THROTTLE_KEYS = 10_000     # the most usernames remembered at once
 HASHES_AT_ONCE = 4          # password checks running at the same moment
+ENROLL_MISSES = 20          # usernames that are no student's, over all courses of one teacher ...
+ENROLL_TRIES = 200          # ... and usernames in all, since one that exists is told too ...
+ENROLL_WINDOW = 60 * 60     # ... within this many seconds, then no more until the oldest is that old
+
+_log = logging.getLogger(__name__)
 
 
 class Credentials(BaseModel):
@@ -109,50 +122,79 @@ def check_username(username):
     if not _USERNAME.fullmatch(username):
         raise ValueError("A username is 3 to 64 letters, digits, dots, dashes or underscores, "
                          "starting with a letter or digit.")
-    if username.lower().startswith(LAUNCH_PREFIX):
+    if is_shared(username):
         raise ValueError(f"Usernames starting with {LAUNCH_PREFIX} are reserved for launch links.")
     return username
 
 
-class _Throttle:
-    """Counts wrong passwords per username so a password cannot be guessed at speed."""
+def access_changed(request, error):
+    """The answer when the store refuses a write: what the rule would have said a moment later."""
+    if error.course:
+        return JSONResponse({"detail": NO_COURSE}, status_code=404)
+    return JSONResponse({"detail": "Your account was changed a moment ago: reload the page."}, status_code=403)
 
-    def __init__(self, clock=time.monotonic):
+
+class _Throttle:
+    """Counts what happens per key, such as wrong passwords per username, so it cannot be done at speed."""
+
+    def __init__(self, clock=time.monotonic, limit=LOGIN_FAILURES, window=LOGIN_WINDOW):
         self._clock = clock
+        self._limit = limit
+        self._window = window
         self._failures = {}
         self._lock = threading.Lock()
 
     def _recent(self, key):
-        failures = self._failures.get(key)
-        if failures is not None:
-            while failures and failures[0] <= self._clock() - LOGIN_WINDOW:
-                failures.popleft()
-            if not failures:
+        times = self._failures.get(key)
+        if times is not None:
+            while times and times[0] <= self._clock() - self._window:
+                times.popleft()
+            if not times:
                 del self._failures[key]
-        return failures
+        return times
+
+    def _wait(self, key):
+        times = self._recent(key)
+        if times is None or len(times) < self._limit:
+            return 0
+        return max(1, int(times[0] + self._window - self._clock()) + 1)
+
+    def _count(self, key):
+        if key not in self._failures and len(self._failures) >= _THROTTLE_KEYS:
+            self._make_room()
+            if len(self._failures) >= _THROTTLE_KEYS:
+                return      # all full of locked keys: those stay locked, a new one goes unrecorded
+        self._failures.setdefault(key, deque()).append(self._clock())
 
     def wait(self, key):
         """Seconds until `key` may try again; 0 when it may now."""
         with self._lock:
-            failures = self._recent(key.lower())
-            if failures is None or len(failures) < LOGIN_FAILURES:
-                return 0
-            return max(1, int(failures[0] + LOGIN_WINDOW - self._clock()) + 1)
+            return self._wait(key.lower())
 
     def fail(self, key):
-        key = key.lower()
         with self._lock:
-            if key not in self._failures and len(self._failures) >= _THROTTLE_KEYS:
-                self._make_room()
-                if len(self._failures) >= _THROTTLE_KEYS:
-                    return      # all full of locked usernames: those stay locked, a new one goes unrecorded
-            self._failures.setdefault(key, deque()).append(self._clock())
+            self._count(key.lower())
+
+    def take(self, key):
+        """`wait`, counting this try if it may go ahead, in one step: tries made together cannot all pass."""
+        with self._lock:
+            wait = self._wait(key.lower())
+            if not wait:
+                self._count(key.lower())
+            return wait
+
+    def give_back(self, key):
+        """Uncount the newest try."""
+        with self._lock:
+            times = self._failures.get(key.lower())
+            if times:
+                times.pop()
 
     def _make_room(self):
-        """Forget expired failures, then usernames that are not locked; never a locked one."""
+        """Forget what has expired, then keys that are not locked; never a locked one."""
         for key in list(self._failures):
-            failures = self._recent(key)
-            if failures is not None and len(failures) < LOGIN_FAILURES:
+            times = self._recent(key)
+            if times is not None and len(times) < self._limit:
                 del self._failures[key]
 
     def clear(self, key):
@@ -173,6 +215,9 @@ class Access:
         self.library_for = library_for
         self._scrypt_n = scrypt_n
         self._throttle = _Throttle()
+        self._misses = _Throttle(limit=ENROLL_MISSES, window=ENROLL_WINDOW)
+        self._tries = _Throttle(limit=ENROLL_TRIES, window=ENROLL_WINDOW)
+        self._logged = _Throttle(limit=1, window=ENROLL_WINDOW)
         # One scrypt check holds 32 MiB; a spray of logins must not hold one per worker thread.
         self._hashing = threading.BoundedSemaphore(HASHES_AT_ONCE)
         # Checked against when the username is unknown, so a miss costs as much as a hit.
@@ -200,7 +245,9 @@ class Access:
             return passwords.verify_password(password, stored)
 
     def user(self, request: Request):
-        return self._session(request)[0]
+        """Whoever is signed in, kept as `request.state.actor` for the write that may follow."""
+        request.state.actor = self._session(request)[0]
+        return request.state.actor
 
     def administrator(self, request: Request):
         user = self.user(request)
@@ -215,32 +262,30 @@ class Access:
             raise HTTPException(403, "Only a teacher can do that.")
         return user
 
-    def _course_id(self, request):
-        """The requested course, if this user may open it; else the answer for a course that does not exist."""
+    def _open(self, request, user):
+        """The requested course, if `user` may open it; else the answer for a course that does not exist."""
         course_id = request.path_params.get("course_id", DEFAULT_COURSE)
-        if not self.store.may_open(course_id, self.user(request)):
-            raise HTTPException(404, "That course is not available.")
+        if not self.store.may_open(course_id, user):
+            raise HTTPException(404, NO_COURSE)
         return course_id
 
     def manager(self, request: Request):
-        """Lets through an administrator, and a teacher of the requested course."""
-        self.staff(request)
-        self._course_id(request)
+        """Lets through an administrator, and a teacher of the requested course; gives the course."""
+        return self._open(request, self.staff(request))
 
     def course_administrator(self, request: Request):
         """Lets through an administrator only, telling other teachers nothing about the course."""
         self.manager(request)
-        self.administrator(request)
+        if request.state.actor["role"] != "administrator":
+            raise HTTPException(403, "Only an administrator can do that.")
 
     def reader(self, request: Request):
         """The Library of the requested course, for anyone who may see it."""
-        return self.library_for(self._course_id(request))
+        return self.library_for(self._open(request, self.user(request)))
 
     def writer(self, request: Request):
         """The Library of the requested course, for those who manage it."""
-        course_id = self._course_id(request)
-        self.staff(request)
-        return self.library_for(course_id)
+        return self.library_for(self.manager(request))
 
     # the routes
 
@@ -284,13 +329,13 @@ class Access:
                                  dependencies=course_administrator)
         return router
 
-    def make_user(self, username, password, role):
+    def make_user(self, username, password, role, by=None):
         """Create an account; ValueError with a readable reason if it is not acceptable."""
         check_username(username)
         passwords.check_strength(password)
         try:
             return self.store.create_user(
-                username, passwords.hash_password(password, self._scrypt_n), role)
+                username, passwords.hash_password(password, self._scrypt_n), role, by)
         except UserExists:
             raise ValueError("That username is taken.") from None
 
@@ -313,8 +358,11 @@ class Access:
         if not (found and correct):
             self._throttle.fail(body.username)
             raise HTTPException(401, "Wrong username or password.")
+        session = self.store.open_session(found[0]["id"], checked=found)
+        if session is None:     # deleted, or given another role or password, since it was looked up
+            raise HTTPException(401, "Wrong username or password.")
         self._throttle.clear(body.username)
-        token, csrf = self.store.open_session(found[0]["id"])
+        token, csrf = session
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
                             httponly=True, samesite="strict", secure=self.secure_cookies)
         response.headers["Cache-Control"] = "no-store"
@@ -328,34 +376,35 @@ class Access:
 
     def _change_password(self, body: PasswordChange, request: Request):
         user, token, _ = self._session(request)
-        _, stored = self.store.credentials(user["username"])
-        if not self._verify(body.current, stored):
+        checked = self.store.credentials(user["username"])
+        if checked is None or checked[0] != user:
+            raise AccessChanged
+        if not self._verify(body.current, checked[1]):
             raise HTTPException(403, "The current password is wrong.")
         try:
             passwords.check_strength(body.new)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
-        self.store.set_password(user["id"], passwords.hash_password(body.new, self._scrypt_n),
-                                keep_token=token)
+        self.store.set_password(checked, passwords.hash_password(body.new, self._scrypt_n), keep_token=token)
         return {}
 
     def _users(self, request: Request):
         """Every account for an administrator; for a teacher, the students of their own courses."""
-        user = self.user(request)
+        user = request.state.actor
         return self.store.users() if user["role"] == "administrator" else self.store.students_of(user["id"])
 
-    def _create_user(self, body: NewUser):
+    def _create_user(self, body: NewUser, request: Request):
         try:
-            user_id = self.make_user(body.username, body.password, body.role)
+            user_id = self.make_user(body.username, body.password, body.role, request.state.actor)
         except ValueError as e:
             raise HTTPException(409 if "taken" in str(e) else 422, str(e)) from None
         return {"id": user_id, "username": body.username, "role": body.role}
 
     def _delete_user(self, user_id: int, request: Request):
-        if user_id == self.user(request)["id"]:
+        if user_id == request.state.actor["id"]:
             raise HTTPException(409, "You cannot delete your own account.")
         try:
-            found = self.store.delete_user(user_id)
+            found = self.store.delete_user(user_id, request.state.actor)
         except LastAdministrator:
             raise HTTPException(409, "The last administrator cannot be deleted.") from None
         if not found:
@@ -363,86 +412,89 @@ class Access:
         return {}
 
     def _set_role(self, user_id: int, body: NewRole, request: Request):
-        if user_id == self.user(request)["id"]:
+        if user_id == request.state.actor["id"]:
             raise HTTPException(409, "You cannot change your own role.")
-        person = self.store.user(user_id)
-        if person is None:
-            raise HTTPException(404, "There is no such user.")
-        if person["username"].lower().startswith(LAUNCH_PREFIX):
-            # Everyone with the link shares this account: another role would be theirs too.
-            raise HTTPException(409, "An account made by a Moodle link stays a student.")
         try:
-            self.store.set_role(user_id, body.role)
+            person = self.store.set_role(user_id, body.role, request.state.actor)
+        except SharedAccount:
+            raise HTTPException(409, "An account made by a Moodle link stays a student.") from None
         except LastAdministrator:
             raise HTTPException(409, "The last administrator cannot be given another role.") from None
-        return {**person, "role": body.role}
+        if person is None:
+            raise HTTPException(404, "There is no such user.")
+        return person
 
     def _courses(self, request: Request):
         return self.store.courses(self.user(request))
 
-    def _create_course(self, body: NewCourse):
+    def _create_course(self, body: NewCourse, request: Request):
         title = body.title.strip()
         if not title:
             raise HTTPException(422, "A course needs a title.")
         language = check_language(body.language)
-        return {"id": self.store.create_course(title, language), "title": title, "language": language}
+        course_id = self.store.create_course(title, language, request.state.actor)
+        return {"id": course_id, "title": title, "language": language}
 
-    def _set_language(self, course_id: int, body: CourseLanguage):
+    def _set_language(self, course_id: int, body: CourseLanguage, request: Request):
         language = check_language(body.language)
-        self.store.set_course_language(course_id, language)
+        self.store.set_course_language(course_id, language, request.state.actor)
         return {"id": course_id, "language": language}
-
-    def _check_student(self, user_id, request):
-        """404 unless `user_id` is a student this user may see: for a teacher, one from their own courses."""
-        user, student = self.user(request), self.store.user(user_id)
-        if (student is None or student["role"] != "student"
-                or user["role"] == "teacher" and student not in self.store.students_of(user["id"])):
-            raise HTTPException(404, "There is no such student.")
 
     def _students(self, course_id: int):
         return self.store.students(course_id)
 
     def _enroll(self, course_id: int, user_id: int, request: Request):
-        self._check_student(user_id, request)
-        self.store.enroll(course_id, user_id)
+        self._found("student", self.store.enroll(course_id, user_id, request.state.actor))
         return {}
 
-    def _enroll_by_name(self, course_id: int, body: StudentName):
+    @staticmethod
+    def _found(role, person):
+        if person is None:
+            raise HTTPException(404, f"There is no such {role}.")
+        return person
+
+    def _enroll_by_name(self, course_id: int, body: StudentName, request: Request):
         """Enroll a student by exact username: how a teacher adds one who is not in their courses yet.
 
         Ids are guessable and names are not listed, so a teacher cannot browse
-        the other students. A launch account goes only into its own course:
-        elsewhere its name would tell which other courses exist.
+        the other students, and only so many names can be tried. A launch
+        account goes only into its own course: elsewhere its name would tell
+        which other courses exist.
         """
-        name = body.username.strip()
-        found = self.store.credentials(name)
-        elsewhere = name.lower().startswith(LAUNCH_PREFIX) and name.lower() != f"{LAUNCH_PREFIX}{course_id}"
-        if found is None or found[0]["role"] != "student" or elsewhere:
-            raise HTTPException(404, "There is no such student.")
-        self.store.enroll(course_id, found[0]["id"])
-        return found[0]
+        actor = request.state.actor
+        limited = actor["role"] == "teacher"
+        if limited:
+            self._limit_names(actor)
+        person = self._found("student", self.store.enroll_by_name(course_id, body.username.strip(), actor))
+        if limited:
+            self._misses.give_back(str(actor["id"]))
+        return person
+
+    def _limit_names(self, teacher):
+        """429 once this teacher has tried too many usernames, whichever courses they tried them in."""
+        key = str(teacher["id"])
+        wait = self._tries.take(key) or self._misses.take(key)
+        if not wait:
+            return
+        if not self._logged.take(key):
+            _log.warning("%s (teacher, account %s) tried too many usernames to enroll and is refused for now: "
+                         "the limit is %d that are no student's, or %d in all, in %d minutes.",
+                         teacher["username"], key, ENROLL_MISSES, ENROLL_TRIES, ENROLL_WINDOW // 60)
+        raise HTTPException(429, "Too many usernames tried: try again later.", headers={"Retry-After": str(wait)})
 
     def _unenroll(self, course_id: int, user_id: int, request: Request):
-        self._check_student(user_id, request)
-        self.store.unenroll(course_id, user_id)
+        self._found("student", self.store.unenroll(course_id, user_id, request.state.actor))
         return {}
-
-    def _check_teacher(self, user_id):
-        person = self.store.user(user_id)
-        if person is None or person["role"] != "teacher":
-            raise HTTPException(404, "There is no such teacher.")
 
     def _teachers(self, course_id: int):
         return self.store.teachers(course_id)
 
-    def _assign_teacher(self, course_id: int, user_id: int):
-        self._check_teacher(user_id)
-        self.store.assign_teacher(course_id, user_id)
+    def _assign_teacher(self, course_id: int, user_id: int, request: Request):
+        self._found("teacher", self.store.assign_teacher(course_id, user_id, request.state.actor))
         return {}
 
-    def _unassign_teacher(self, course_id: int, user_id: int):
-        self._check_teacher(user_id)
-        self.store.unassign_teacher(course_id, user_id)
+    def _unassign_teacher(self, course_id: int, user_id: int, request: Request):
+        self._found("teacher", self.store.unassign_teacher(course_id, user_id, request.state.actor))
         return {}
 
 
@@ -461,11 +513,12 @@ def create_user_command(argv, root, read_password=getpass.getpass):
             print("The instructor role is now two: an administrator manages everything, "
                   "a teacher the courses they are assigned to.", file=sys.stderr)
         return 2
+    store = Store(Path(root) / DB_NAME)
     password = read_password("Password: ")
     if read_password("Repeat the password: ") != password:
         print("[ERROR] The two passwords differ.", file=sys.stderr)
         return 1
-    access = Access(Store(Path(root) / DB_NAME), True, None)
+    access = Access(store, True, None)
     try:
         access.make_user(args[0], password, role)
     except ValueError as e:

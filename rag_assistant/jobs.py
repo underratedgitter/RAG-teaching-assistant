@@ -30,9 +30,9 @@ class JobRunner:
         self._lock = threading.Lock()
         self._worker = None
 
-    def submit(self, course_id):
-        """Queue a run of `course_id`; False when it already has one waiting or running."""
-        if self._store.enqueue_job(course_id) is None:
+    def submit(self, course_id, by=None):
+        """Queue a run of `course_id` for `by`; False when it already has one waiting or running."""
+        if self._store.enqueue_job(course_id, by) is None:
             return False
         self.wake()
         return True
