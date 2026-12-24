@@ -58,16 +58,18 @@ def _joined(before, after):
 
 
 def _cut(text, end):
-    """`text` up to `end`, or up to the letter before if that would part a letter from its marks."""
-    whole = end
-    while 0 < whole < len(text) and _joined(text[whole - 1], text[whole]):
-        whole -= 1
-    return text[:whole] or text[:end]       # nothing but marks: cut it anyway
+    """`text` up to `end`, or up to the letter before if that would part a letter from its marks.
+
+    That is nothing when not even the first letter fits with its marks.
+    """
+    while 0 < end < len(text) and _joined(text[end - 1], text[end]):
+        end -= 1
+    return text[:end]
 
 
-def _start(text, room):
-    """The start of `text` that fits in `room` UTF-8 bytes."""
-    return _cut(text, len(text.encode()[:max(room, 0)].decode(errors="ignore")))
+def _end(text, room):
+    """How many characters of `text` fit in `room` UTF-8 bytes."""
+    return len(text.encode()[:max(room, 0)].decode(errors="ignore"))
 
 
 def _own_text(chunk):
@@ -79,12 +81,15 @@ def _question(question, chunks, tokenizer):
     """The question as the model reads it: whole, or cut so that the longest chunk keeps its end.
 
     Every chunk is read with the same words, so that their scores compare. The
-    question is never cut below MIN_QUESTION tokens. A chunk that is too long
-    even beside those loses its own end, which the model cuts off.
+    question is never cut below MIN_QUESTION tokens, less what it takes to end
+    on a whole letter, and never dropped: if no whole letter fits, one is split.
+    A chunk that is too long even beside that loses its own end, which the model
+    cuts off.
     """
     if tokenizer is None:
         longest = max((len(_own_text(chunk).encode()) for chunk in chunks), default=0)
-        return _start(question, max(UNCOUNTED_BYTES - longest, MIN_QUESTION * BYTES_PER_TOKEN))
+        end = _end(question, max(UNCOUNTED_BYTES - longest, MIN_QUESTION * BYTES_PER_TOKEN))
+        return _cut(question, end) or question[:end]
 
     def tokens(text):
         return tokenizer.encode(text, add_special_tokens=False)
@@ -102,10 +107,11 @@ def _question(question, chunks, tokenizer):
     ends = [end for _, end in tokens(question).offsets if end][:room]
     # Cut text can split into more tokens than it had, so what is left is counted again.
     while ends:
-        cut = _cut(question, ends.pop())
+        end = ends.pop()
+        cut = _cut(question, end) or question[:end]
         if size(cut) <= room:
             return cut
-    return ""
+    return question
 
 
 def _passage(question, chunk, tokenizer):
@@ -119,7 +125,7 @@ def _passage(question, chunk, tokenizer):
         return text
     if tokenizer is None:
         room = UNCOUNTED_BYTES - len(f"{question}{text}".encode())
-        return searchable({**chunk, "context": _start(context, room)})
+        return searchable({**chunk, "context": _cut(context, _end(context, room))})
 
     limit = tokenizer.truncation["max_length"]
 

@@ -37,6 +37,14 @@ def _tokenizer(limit=512):
     return tokenizer
 
 
+def _tokenizer_by_character():
+    """One token per character, so that a cut may come anywhere."""
+    tokenizer = _tokenizer()
+    tokenizer.normalizer = normalizers.Sequence([])
+    tokenizer.pre_tokenizer = pre_tokenizers.Split(Regex(r"[\s\S]"), "isolated")
+    return tokenizer
+
+
 class _Encoder:
     """Prefers texts with the word "answer", then the order it was given."""
     made = []
@@ -243,10 +251,7 @@ def test_a_question_is_cut_between_characters(either_way):
 ], ids=["word", "vowel sign", "conjunct", "accent", "emoji"])
 def test_a_cut_keeps_a_letter_and_its_marks_together(either_way, monkeypatch, unit, parts):
     if either_way == "tokenizer":
-        tokenizer = _tokenizer()
-        tokenizer.normalizer = normalizers.Sequence([])
-        tokenizer.pre_tokenizer = pre_tokenizers.Split(Regex(r"[\s\S]"), "isolated")    # it may cut anywhere
-        monkeypatch.setattr(_Encoder, "model", SimpleNamespace(tokenizer=tokenizer))
+        monkeypatch.setattr(_Encoder, "model", SimpleNamespace(tokenizer=_tokenizer_by_character()))
 
     def whole(cut, pad):
         rest = cut[pad:]
@@ -261,7 +266,17 @@ def test_a_cut_keeps_a_letter_and_its_marks_together(either_way, monkeypatch, un
         assert len(context) < len(text) and text.startswith(context) and whole(context, pad)
 
 
-def test_a_text_of_nothing_but_marks_is_still_cut(either_way):
+def test_context_is_left_out_when_not_even_its_first_letter_fits(either_way, monkeypatch):
+    if either_way == "tokenizer":
+        monkeypatch.setattr(_Encoder, "model", SimpleNamespace(tokenizer=_tokenizer_by_character()))
+    # Room for the letter "ka", but not for the vowel sign that belongs to it.
+    text = "x" * (505 if either_way == "tokenizer" else 500)
+
+    assert _read("q", context="\u0915\u093f " * 5, text=text) == text
+    assert _read("q", context="\u0915 " * 5, text=text) == "\u0915\n" + text
+
+
+def test_a_question_of_nothing_but_marks_is_cut_but_not_dropped(either_way):
     _read("\u0301" * 2000, text="chunk")
 
     assert 0 < len(_Encoder.asked[-1]) <= 2000
