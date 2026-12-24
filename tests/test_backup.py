@@ -25,7 +25,7 @@ pytest.importorskip("httpx")
 from test_accounts import PASSWORD, Site, enrol, make_course  # noqa: E402
 from test_web import MP4, _write_index, settings  # noqa: E402,F401
 
-from rag_assistant import backup, ingest, store, vectorstore, web  # noqa: E402
+from rag_assistant import backup, ingest, library_lock, store, vectorstore, web  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
 VIDEO_TIME = 1_766_543_210_123_456_789      # nanoseconds that no coarser clock can hold
@@ -93,7 +93,7 @@ def new(tmp_path):
 def files(folder):
     """Every library file under a folder: {relative name: content}."""
     return {path.relative_to(folder).as_posix(): path.read_bytes()
-            for path in sorted(folder.rglob("*")) if path.is_file() and path.name != backup.LOCK}
+            for path in sorted(folder.rglob("*")) if path.is_file() and path.name != library_lock.LOCK}
 
 
 def query(path, sql):
@@ -107,7 +107,7 @@ def names(archive):
 
 
 def leftovers(folder):
-    return sorted(path.name for path in folder.glob(".rag-*") if path.name != backup.LOCK)
+    return sorted(path.name for path in folder.glob(".rag-*") if path.name != library_lock.LOCK)
 
 
 # -- the round trip -----------------------------------------------------------
@@ -223,7 +223,7 @@ def test_the_manifest_has_the_versions_sizes_and_checksums(archive, library):
     with tarfile.open(archive) as tar:
         manifest = json.load(tar.extractfile("manifest.json"))
 
-    assert (manifest["format"], manifest["data_version"]) == (backup.FORMAT, store.DATA_VERSION)
+    assert (manifest["format"], manifest["data_version"]) == (backup.FORMAT, backup.DATA_VERSION)
     entry = next(entry for entry in manifest["files"] if entry["path"] == "videos/intro.mp4")
     assert (entry["size"], entry["sha256"]) == (len(MP4), hashlib.sha256(MP4).hexdigest())
     assert manifest["size"] == sum(entry["size"] for entry in manifest["files"])
@@ -279,7 +279,7 @@ def test_a_large_video_is_never_held_in_memory(library, tmp_path, new, run):
         tracemalloc.stop()
 
 
-# -- a backup while the app runs ----------------------------------------------
+# -- a backup while something writes ----------------------------------------------
 
 def test_a_backup_during_writes_holds_whole_transactions_only(library, tmp_path, new, run):
     database = library / store.DB_NAME
@@ -321,43 +321,36 @@ def test_a_change_that_is_not_committed_is_not_in_the_backup(library, tmp_path, 
     assert query(new / store.DB_NAME, "SELECT id FROM courses") == [(1,)]
 
 
-def test_files_that_processing_changes_meanwhile_are_copied_again(library, tmp_path, new, run, monkeypatch):
-    """The index is replaced between two looks, first its record and only later the rest."""
-    monkeypatch.setattr(backup, "SETTLE_WAIT", 0)
+def test_files_that_processing_changes_meanwhile_are_not_mixed(library, tmp_path, run, monkeypatch):
+    """The index is replaced between the two looks, first its record and only later the rest."""
     look, looks = backup._look, []
 
     def processing(folder):
         looks.append(folder)
-        if len(looks) == 3:     # 1 measures, 2 is copied; the new corpus id arrives before its chunks
+        if len(looks) == 2:
             (library / "jsons" / "2_next.mp4.mp3.json").write_text("{}", encoding="utf-8")
-            meta = library / "embedding_matrix.meta.json"
-            meta.write_text(meta.read_text(encoding="utf-8").replace('"c"', '"newer"'), encoding="utf-8")
-        if len(looks) == 6:
-            (library / "jsons" / "1_intro.mp4.mp3.json").unlink()
-            chunks = library / "chunks.json"
-            chunks.write_text(chunks.read_text(encoding="utf-8").replace('"c"', '"newer"'), encoding="utf-8")
+            for name in ("embedding_matrix.meta.json", "chunks.json"):
+                path = library / name
+                path.write_text(path.read_text(encoding="utf-8").replace('"c"', '"newer"'), encoding="utf-8")
         return look(folder)
 
     monkeypatch.setattr(backup, "_look", processing)
-    assert run("backup", tmp_path / "b.tar", library=library)[0] == 0
-    assert run("restore", tmp_path / "b.tar", library=new)[0] == 0
+    code, _, err = run("backup", tmp_path / "b.tar", library=library)
 
-    assert [path.name for path in (new / "jsons").iterdir()] == ["2_next.mp4.mp3.json"]
-    for name in ("chunks.json", "embedding_matrix.meta.json"):
-        assert json.loads((new / name).read_text(encoding="utf-8"))["corpus_id"] == "newer"
+    assert code == 1 and "changed while it was being copied" in err
+    assert not (tmp_path / "b.tar").exists() and leftovers(tmp_path) == []
 
 
-def test_an_index_that_stays_incomplete_is_copied_with_a_warning(library, tmp_path, run, monkeypatch):
-    monkeypatch.setattr(backup, "SETTLE_WAIT", 0)
+def test_an_index_that_stays_incomplete_is_not_saved(library, tmp_path, run):
     (library / "embedding_matrix.meta.json").unlink()
 
-    code, out, _ = run("backup", tmp_path / "b.tar", library=library)
+    code, _, err = run("backup", tmp_path / "b.tar", library=library)
 
-    assert code == 0 and "[WARNING] The saved index" in out
+    assert code == 1 and "The search index in" in err and "Process videos" in err
+    assert not (tmp_path / "b.tar").exists() and leftovers(tmp_path) == []
 
 
 def test_a_folder_that_never_settles_is_not_backed_up(library, tmp_path, run, monkeypatch):
-    monkeypatch.setattr(backup, "SETTLE_WAIT", 0)
     look, looks = backup._look, []
 
     def busy(folder):
@@ -368,7 +361,7 @@ def test_a_folder_that_never_settles_is_not_backed_up(library, tmp_path, run, mo
     monkeypatch.setattr(backup, "_look", busy)
     code, _, err = run("backup", tmp_path / "b.tar", library=library)
 
-    assert code == 1 and "kept changing" in err
+    assert code == 1 and "changed while it was being copied" in err
     assert not (tmp_path / "b.tar").exists() and leftovers(tmp_path) == []
 
 
@@ -552,7 +545,7 @@ def test_a_changed_manifest_is_refused(archive, new, run):
 
 @pytest.mark.parametrize("field,value,words", [
     ("format", 2, "format version"), ("format", None, "format version"),
-    ("data_version", store.DATA_VERSION + 1, "data version"), ("data_version", "1", "data version"),
+    ("data_version", backup.DATA_VERSION + 1, "data version"), ("data_version", "1", "data version"),
     ("files", [{"path": 5}], "manifest is damaged"), ("size", 0, "manifest is damaged"),
 ])
 def test_an_unknown_version_or_a_malformed_manifest_is_refused(archive, new, run, field, value, words):
@@ -682,7 +675,7 @@ def test_a_restore_is_refused_while_the_app_runs(archive, new, run, monkeypatch)
 
 
 def test_the_app_and_a_backup_wait_for_a_restore(library, tmp_path, run):
-    with backup._locked(library, exclusive=True):
+    with library_lock.locked(library, exclusive=True):
         for args in ((), ("backup", tmp_path / "b.tar"), ("create-user", "name")):
             code, _, err = run(*args, library=library)
             assert code == 1 and "restore of this library is running" in err
@@ -707,11 +700,13 @@ def test_a_restore_stopped_before_it_switches_changes_nothing(archive, tmp_path,
     assert files(other) == before and leftovers(other) == []
 
 
-def test_what_a_killed_restore_left_behind_is_cleared_by_the_next(archive, new, run):
+def test_what_a_killed_restore_left_behind_is_named_and_kept(archive, new, run):
     (new / f"{backup.STAGING}dead" / "videos").mkdir(parents=True)
 
-    assert run("restore", archive, library=new)[0] == 0
-    assert leftovers(new) == []
+    code, out, _ = run("restore", archive, library=new)
+
+    assert code == 0 and f"{backup.STAGING}dead" in out
+    assert leftovers(new) == [f"{backup.STAGING}dead"]
 
 
 def test_a_restore_cut_short_anywhere_in_the_switch_is_finished_by_the_next_start(

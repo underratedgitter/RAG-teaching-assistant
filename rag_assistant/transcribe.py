@@ -13,10 +13,10 @@ not.
 """
 import json
 import os
-import sys
 import time
 
 from .config import PARTIAL_FAILURE
+from .library_lock import run_stage
 from .media import strip_video_extension
 
 try:
@@ -420,9 +420,4 @@ def run():
 
 def main():
     """The script entry point: run, and exit with the stage's code if it is not 0."""
-    # A console that cannot encode a file name must not take a stage down: print
-    # the name with escapes instead of raising UnicodeEncodeError mid-run.
-    sys.stdout.reconfigure(errors="backslashreplace")
-    code = run()
-    if code:
-        sys.exit(code)
+    run_stage(run)

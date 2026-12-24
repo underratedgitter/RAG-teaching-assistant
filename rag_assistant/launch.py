@@ -10,7 +10,8 @@ learn who they are.
 A link is course + expiry + embed flag, signed with HMAC-SHA256 under
 RAG_LAUNCH_SECRET, and the id of that secret. Links are made with that secret
 only, but one moved to RAG_LAUNCH_OLD_SECRETS is still accepted, so it can be
-replaced without breaking links in use; dropping it there ends them. Deleting the
+replaced without breaking links in use; dropping it there ends them. Restoring a
+backup ends every link made before it. Deleting the
 `moodle-course-<id>` account ends the sessions it opened. This is not LTI: see
 docs/MOODLE.md for why.
 """
@@ -98,8 +99,13 @@ class Launch:
     """The /api/launch route and the instructor's route that makes links."""
 
     def __init__(self, settings, access):
-        self._secret = settings.secret
-        self._keys = {key_id(secret): secret for secret in (settings.secret, *settings.old_secrets)}
+        # A restore gives the library a new number (see backup.py). Its courses may not be those that
+        # links made before it were for, so the number is part of what signs a link.
+        restored = access.store.restored()
+        secrets = [f"{secret}|{restored}" if restored else secret
+                   for secret in (settings.secret, *settings.old_secrets)]
+        self._secret = secrets[0]
+        self._keys = {key_id(secret): secret for secret in secrets}
         self._access = access
         self.public_url = settings.public_url
         self.embed_origins = settings.embed_origins

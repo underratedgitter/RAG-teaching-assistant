@@ -333,6 +333,7 @@ mp3_to_json.py        `python mp3_to_json.py`: runs the transcribe stage
 preprocess_json.py    `python preprocess_json.py`: runs the index stage
 rag_assistant/web.py       the web app: FastAPI backend (uploads, progress, questions, video serving)
 rag_assistant/access.py    optional accounts: sign-in, roles, CSRF, courses and enrollment routes
+rag_assistant/library_lock.py  keeps a backup or a restore away while the library is used
 rag_assistant/store.py     the web app's SQLite database (users, sessions, courses, enrollments)
 rag_assistant/passwords.py scrypt password hashing
 rag_assistant/web_static/ its page, script and style

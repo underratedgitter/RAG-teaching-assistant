@@ -46,6 +46,7 @@ Set `RAG_EMBED_ORIGINS`, make the link with `--embed` (or tick it through the AP
 - One link: wait for it to expire; links cannot be revoked one at a time.
 - One course: remove `moodle-course-<id>` from that course's students; links no longer re-enrol it (an enrolment is made only when the account is first created).
 - All links: change `RAG_LAUNCH_SECRET` and restart, without listing the old one in `RAG_LAUNCH_OLD_SECRETS`.
+- [Restoring a backup](BACKUP.md) ends every link made before it, because course numbers can be given out again. Make new links and replace the old ones in Moodle.
 - Sessions already open: delete the `moodle-course-<id>` account from the Users list (its sessions go with it), or wait 8 hours. A deleted account is made again, and enrolled again, the next time a valid link is followed.
 
 ## Replacing the secret
