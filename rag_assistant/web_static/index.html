@@ -18,6 +18,18 @@
     </form>
     <p id="login-message" role="status"></p>
   </section>
+  <section id="password-section" hidden>
+    <h2>Choose your own password</h2>
+    <p>The one you signed in with was made for you and works only until you have chosen your own.</p>
+    <form id="password-form">
+      <label>Password you were given <input type="password" id="password-current" maxlength="1024" autocomplete="current-password"></label>
+      <label>New password (10 or more characters) <input type="password" id="password-new" maxlength="128" autocomplete="new-password"></label>
+      <label>New password again <input type="password" id="password-again" maxlength="128" autocomplete="new-password"></label>
+      <button type="submit">Save</button>
+      <button id="password-logout" type="button">Sign out</button>
+    </form>
+    <p id="password-message" role="status"></p>
+  </section>
   <div id="app" hidden>
   <section id="courses">
     <label>Course <select id="course"></select></label>
@@ -87,6 +99,14 @@
       <button type="submit">Create account</button>
     </form>
     <p id="staff-message" role="status"></p>
+    <h2>Import a class</h2>
+    <p>A CSV file with a username and a course in each row: <a href="/static/class-example.csv" download>example file</a>.</p>
+    <input type="file" id="class-file" accept=".csv,text/csv" aria-label="Class file">
+    <button id="class-check" type="button">Check the file</button>
+    <button id="class-import" type="button" disabled>Import</button>
+    <p id="class-message" role="status"></p>
+    <ul id="class-problems"></ul>
+    <a id="class-passwords" download="first-passwords.csv" hidden>Download the first passwords</a>
   </section>
   </div>
 </main>

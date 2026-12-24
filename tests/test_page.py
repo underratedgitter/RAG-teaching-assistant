@@ -12,6 +12,8 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node to run the page
 
 
 @pytest.mark.parametrize("check", [
+    "only an administrator can preview and import a checked file",
+    "a first password opens only the password form",
     "the link of the previous course is cleared",
     "a late link is dropped",
     "a late link is dropped after coming back too",

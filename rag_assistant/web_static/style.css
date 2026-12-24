@@ -15,5 +15,7 @@ progress { display: block; width: 100%; margin: .5rem 0; }
 .time { background: none; border: none; color: #0b57d0; text-decoration: underline; padding: 0; }
 .source { margin-right: .5rem; }
 #courses form, #user-form, #enroll-form { margin-top: .5rem; }
+#password-form label { display: block; margin-bottom: .5rem; }
+#staff p + h2 { margin-top: 1.5rem; }
 #who { margin: 0 .5rem; }
 video { width: 100%; max-height: 70vh; background: #000; }

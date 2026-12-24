@@ -32,17 +32,18 @@ class Element {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 // The page signed in as a teacher of courses 1 and 2, showing course 1.
-async function open() {
+async function open(role = "teacher", choose = false) {
   const elements = {}, waiting = [], asked = [];
   const job = { state: "idle", warnings: [] };
   const routes = {
-    "/api/me": () => ({ accounts: true, csrf_token: "t", user: { id: 1, username: "ann", role: "teacher" } }),
+    "/api/me": () => ({ accounts: true, csrf_token: "t", choose_password: choose, user: { id: 1, username: "ann", role } }),
     "/api/courses": () => [{ id: 1, title: "Algebra", language: null }, { id: 2, title: "Biology", language: null }],
     "/api/users": () => [
       { id: 5, username: "sam", role: "student" }, { id: 6, username: "sue", role: "student" },
       { id: 7, username: "moodle-course-1", role: "student" }, { id: 8, username: "Moodle-Course-2", role: "student" }],
   };
   for (const [id, student] of [[1, "sam"], [2, "sue"]]) {
+    routes[`/api/courses/${id}/teachers`] = () => [];
     routes[`/api/courses/${id}/status`] = () => ({ videos: [{ name: `lecture-${id}.mp4`, size: 1 }], chunks: 1, job });
     routes[`/api/courses/${id}/students`] = () => [{ id: id + 4, username: student, role: "student" }];
     routes[`/api/courses/${id}/language`] = () => ({});
@@ -52,7 +53,7 @@ async function open() {
   }
   const page = {
     held: null,     // answers to URLs that contain this wait for release()
-    asked,
+    asked, routes,
     $: (id) => (elements[id] = elements[id] || new Element()),
     async pick(id) { page.$("course").value = String(id); page.$("course").fire("change"); await settle(); },
     async release() { page.held = null; waiting.splice(0).forEach((answer) => answer()); await settle(); },
@@ -74,11 +75,41 @@ async function open() {
   const file = path.join(__dirname, "..", "rag_assistant", "web_static", "app.js");
   vm.runInNewContext(fs.readFileSync(file, "utf8"), context);
   await settle();
-  assert.match(page.$("video-list").textContent, /lecture-1/);
+  if (!choose) { assert.match(page.$("video-list").textContent, /lecture-1/); }
   return page;
 }
 
 const checks = {
+  async "only an administrator can preview and import a checked file"(teacher) {
+    assert.strictEqual(teacher.$("staff").hidden, true);
+    const { $, routes, asked } = await open("administrator");
+    assert.strictEqual($("staff").hidden, false);
+    $("class-file").files = [{ name: "class.csv", size: 42, arrayBuffer: async () => new ArrayBuffer(42) }];
+    const plan = { problems: [{ row: 2, problem: "Unknown course" }], new_accounts: 0,
+      existing_accounts: 1, enrollments: 1, ignored_columns: [] };
+    routes["/api/users/import/preview"] = () => plan;
+    await $("class-check").fire("click");
+    assert.strictEqual($("class-import").disabled, true);
+    assert.match($("class-problems").textContent, /Row 2: Unknown course/);
+    plan.problems = [];
+    await $("class-check").fire("click");
+    assert.strictEqual($("class-import").disabled, false);
+    $("class-file").fire("change");
+    assert.strictEqual($("class-import").disabled, true);
+    await $("class-check").fire("click");
+    routes["/api/users/import"] = () => plan;
+    await $("class-import").fire("click");
+    assert.strictEqual(asked.filter(([, path]) => path === "/api/users/import").length, 1);
+    assert.match($("class-message").textContent, /Imported/);
+  },
+  async "a first password opens only the password form"() {
+    const { $, routes, asked } = await open("student", true);
+    assert.deepStrictEqual(asked, [["GET", "/api/me"]]);
+    assert.strictEqual($("password-section").hidden, false);
+    routes["/api/me/password"] = () => ({});
+    await $("password-form").fire("submit");
+    assert.deepStrictEqual(asked[1], ["POST", "/api/me/password"]);
+  },
   async "the link of the previous course is cleared"(page) {
     page.$("launch-button").fire("click");
     await settle();
